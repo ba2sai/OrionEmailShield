@@ -10,6 +10,14 @@ services:
     ports:
       - "127.0.0.1:${ORION_DEV_REDIS_PORT:-6379}:6379"
 
+  rspamd:
+    ports:
+      - "127.0.0.1:${ORION_DEV_RSPAMD_PORT:-11333}:11333"
+
+  clamav:
+    ports:
+      - "127.0.0.1:${ORION_DEV_CLAMAV_PORT:-3310}:3310"
+
 networks:
   orion_internal:
     internal: false

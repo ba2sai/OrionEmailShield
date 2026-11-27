@@ -73,9 +73,72 @@ services:
       retries: 5
       start_period: 10s
 
+  rspamd:
+    image: rspamd/rspamd:3.11@sha256:116c2e05bb03073f5ff3b41f407fb5f9ac13ae726e8f8d0cd56231e97d49d7b7
+    container_name: orion_rspamd
+    profiles:
+      - scanners
+    user: "100:101"
+    read_only: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    volumes:
+      - ./rspamd/local.d:/etc/rspamd/local.d:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+      - /var/lib/rspamd:rw,noexec,nosuid,nodev,size=128m
+      - /run/rspamd:rw,noexec,nosuid,nodev,size=16m
+    networks:
+      - orion_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:11333/ping | grep -q pong"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  clamav:
+    image: clamav/clamav:1.4@sha256:ac15046e610610347c459afabea6683a52cd041c7a10adf5f050ebb05525d62d
+    container_name: orion_clamav
+    profiles:
+      - scanners
+    user: "clamav"
+    read_only: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2048m
+    cpus: 2.0
+    pids_limit: 128
+    environment:
+      CLAMAV_NO_FRESHCLAM: ${CLAMAV_NO_FRESHCLAM:-true}
+    volumes:
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+      - orion_clamav_db:/var/lib/clamav
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+      - /run/clamav:rw,noexec,nosuid,nodev,size=16m
+    networks:
+      - orion_internal
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh"]
+      interval: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 60s
+
 volumes:
   orion_pg_data:
   orion_redis_data:
+  orion_clamav_db:
 
 networks:
   orion_internal:

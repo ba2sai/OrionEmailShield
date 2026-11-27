@@ -8,7 +8,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 
@@ -21,6 +21,36 @@ class DeletionProof:
     deleted: bool = False
     verified_absent: bool = False
     deleted_at_utc: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EphemeralPurgeReport:
+    """Summary of expired ephemeral raw MIME files scrubbed by TTL cleanup (S10)."""
+
+    scanned_count: int
+    deleted_count: int
+    skipped_symlinks: int
+    bytes_wiped: int
+    purged_at_utc: datetime
+
+
+def _secure_wipe_and_unlink(path: Path) -> int:
+    """Overwrite file contents with zeroes, fsync, and unlink without following symlinks."""
+    if not path.exists() or path.is_symlink():
+        return 0
+    size = 0
+    try:
+        size = path.stat().st_size
+        if size > 0:
+            with path.open("r+b") as handle:
+                handle.seek(0)
+                handle.write(b"\x00" * size)
+                handle.flush()
+                os.fsync(handle.fileno())
+    except OSError:
+        size = 0
+    path.unlink(missing_ok=True)
+    return size
 
 
 @contextmanager
@@ -66,19 +96,57 @@ def ephemeral_raw_file(
 
         yield path, proof
     finally:
-        if path.exists():
-            try:
-                size = path.stat().st_size
-                if size > 0:
-                    with path.open("r+b") as handle:
-                        handle.seek(0)
-                        handle.write(b"\x00" * size)
-                        handle.flush()
-                        os.fsync(handle.fileno())
-            except OSError:
-                pass
-            path.unlink(missing_ok=True)
+        _secure_wipe_and_unlink(path)
 
         proof.deleted = not path.exists()
         proof.verified_absent = not path.exists()
         proof.deleted_at_utc = datetime.now(UTC)
+
+
+def purge_expired_ephemeral_files(
+    base_dir: Path,
+    *,
+    max_age_hours: float = 24.0,
+    now_utc: datetime | None = None,
+) -> EphemeralPurgeReport:
+    """Securely wipe and remove stale ephemeral raw files older than ``max_age_hours`` (S10)."""
+    if max_age_hours < 0:
+        raise ValueError("max_age_hours must be >= 0.")
+
+    now = now_utc or datetime.now(UTC)
+    if not base_dir.exists():
+        return EphemeralPurgeReport(
+            scanned_count=0,
+            deleted_count=0,
+            skipped_symlinks=0,
+            bytes_wiped=0,
+            purged_at_utc=now,
+        )
+
+    cutoff = now - timedelta(hours=max_age_hours)
+    scanned = 0
+    deleted = 0
+    skipped_symlinks = 0
+    bytes_wiped = 0
+
+    for entry in base_dir.glob("orion_raw_*.eml.tmp"):
+        if entry.is_symlink():
+            skipped_symlinks += 1
+            continue
+        if not entry.is_file():
+            continue
+        scanned += 1
+        mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=UTC)
+        if mtime <= cutoff:
+            wiped = _secure_wipe_and_unlink(entry)
+            if not entry.exists():
+                deleted += 1
+                bytes_wiped += wiped
+
+    return EphemeralPurgeReport(
+        scanned_count=scanned,
+        deleted_count=deleted,
+        skipped_symlinks=skipped_symlinks,
+        bytes_wiped=bytes_wiped,
+        purged_at_utc=now,
+    )

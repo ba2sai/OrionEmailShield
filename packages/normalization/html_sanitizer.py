@@ -6,9 +6,12 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
-_STRIP_CONTENT_TAGS = frozenset({"script", "style", "noscript", "iframe", "object", "embed", "svg"})
+_STRIP_CONTENT_TAGS = frozenset(
+    {"script", "style", "noscript", "iframe", "object", "embed", "svg", "template", "math"}
+)
 _BLOCK_BREAK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"})
 _REMOTE_RESOURCE_TAGS = frozenset({"img", "link", "script", "iframe", "source", "video", "audio"})
+_REMOTE_ATTR_NAMES = ("src", "href", "srcset", "poster", "background", "action")
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https", "mailto"})
 
 
@@ -44,10 +47,14 @@ class _OfflineHtmlExtractor(HTMLParser):
             if attr_name.startswith("on"):
                 self.stripped_dangerous_elements += 1
 
-        if tag_lower in _REMOTE_RESOURCE_TAGS:
-            src_val = attr_map.get("src") or attr_map.get("href") or ""
-            if src_val.strip().lower().startswith(("http://", "https://", "//")):
-                self.blocked_remote_resources += 1
+        if tag_lower in _REMOTE_RESOURCE_TAGS or any(
+            attr in attr_map for attr in ("srcset", "poster", "background", "action")
+        ):
+            for attr_name in _REMOTE_ATTR_NAMES:
+                attr_val = attr_map.get(attr_name, "").strip().lower()
+                if attr_val.startswith(("http://", "https://", "//")):
+                    self.blocked_remote_resources += 1
+                    break
 
         if tag_lower in _STRIP_CONTENT_TAGS:
             self._skip_depth += 1
@@ -56,8 +63,9 @@ class _OfflineHtmlExtractor(HTMLParser):
 
         if tag_lower == "a" and "href" in attr_map:
             href = attr_map["href"].strip()
+            has_ctrl = any(ord(ch) < 32 for ch in href)
             scheme = urlsplit(href).scheme.lower()
-            if scheme in _ALLOWED_URL_SCHEMES:
+            if not has_ctrl and scheme in _ALLOWED_URL_SCHEMES:
                 if len(self.extracted_urls) < self._max_urls:
                     self.extracted_urls.append(href)
             elif href:

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -32,6 +33,19 @@ from packages.storage.models import (
 
 class TenantIsolationError(PermissionError):
     """Raised whenever an operation attempts to access or write across tenant boundaries (S02)."""
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionPurgeReport:
+    """Summary of tenant-scoped expired records removed under retention policy (S10)."""
+
+    analyses_deleted: int
+    findings_deleted: int
+    incidents_deleted: int
+    health_events_deleted: int
+    outbox_events_deleted: int
+    audit_events_deleted: int
+    purged_at_utc: datetime
 
 
 class StorageRepository:
@@ -275,6 +289,34 @@ class StorageRepository:
             )
         )
 
+    def get_analysis(self, analysis_id: uuid.UUID) -> AnalysisRecord | None:
+        return self.session.scalar(
+            select(AnalysisRecord).where(
+                AnalysisRecord.id == analysis_id,
+                AnalysisRecord.tenant_id == self.tenant_id,
+            )
+        )
+
+    def get_incident(self, incident_id: uuid.UUID) -> IncidentRecord | None:
+        return self.session.scalar(
+            select(IncidentRecord).where(
+                IncidentRecord.id == incident_id,
+                IncidentRecord.tenant_id == self.tenant_id,
+            )
+        )
+
+    def list_findings_for_analysis(self, analysis_id: uuid.UUID) -> list[FindingRecord]:
+        return list(
+            self.session.scalars(
+                select(FindingRecord)
+                .where(
+                    FindingRecord.analysis_id == analysis_id,
+                    FindingRecord.tenant_id == self.tenant_id,
+                )
+                .order_by(FindingRecord.rule_id.asc())
+            )
+        )
+
     def lease_next_due_job(
         self,
         *,
@@ -469,6 +511,11 @@ class StorageRepository:
     ) -> tuple[AnalysisRecord, IncidentRecord | None]:
         """Persist minimized analysis and optional deduplicated incident/outbox idempotently."""
         self._assert_tenant(dto.tenant_id)
+        if self.get_message_ref(message_ref_id) is None:
+            other_msg = self.session.get(MessageRefRecord, message_ref_id)
+            if other_msg is not None:
+                raise TenantIsolationError("Cross-tenant message_ref access denied.")
+            raise ValueError("Referenced message_ref does not exist for tenant.")
         existing_analysis = self.session.scalar(
             select(AnalysisRecord).where(
                 AnalysisRecord.tenant_id == self.tenant_id,
@@ -568,6 +615,11 @@ class StorageRepository:
         findings: tuple[RuleFinding, ...] | list[RuleFinding],
     ) -> list[FindingRecord]:
         """Persist redacted explainable rule findings linked to an analysis."""
+        if self.get_analysis(analysis_id) is None:
+            other_analysis = self.session.get(AnalysisRecord, analysis_id)
+            if other_analysis is not None:
+                raise TenantIsolationError("Cross-tenant analysis access denied.")
+            raise ValueError("Referenced analysis does not exist for tenant.")
         created: list[FindingRecord] = []
         for item in findings:
             rec = FindingRecord(
@@ -740,3 +792,128 @@ class StorageRepository:
             MessageRefRecord.received_at_utc >= since_utc,
         )
         return {row[0]: row[1] for row in self.session.execute(stmt).all()}
+
+    def purge_expired_records(
+        self,
+        *,
+        now_utc: datetime | None = None,
+        findings_retention_days: int = 90,
+        audit_retention_days: int = 180,
+        health_retention_days: int = 90,
+        outbox_retention_days: int = 90,
+        correlation_id: str | None = None,
+    ) -> RetentionPurgeReport:
+        """Delete expired records strictly scoped to this tenant and emit an audit trail (S10)."""
+        for name, days in (
+            ("findings_retention_days", findings_retention_days),
+            ("audit_retention_days", audit_retention_days),
+            ("health_retention_days", health_retention_days),
+            ("outbox_retention_days", outbox_retention_days),
+        ):
+            if days < 1:
+                raise ValueError(f"{name} must be >= 1.")
+
+        now = now_utc or utc_now()
+        findings_cutoff = now - timedelta(days=findings_retention_days)
+        audit_cutoff = now - timedelta(days=audit_retention_days)
+        health_cutoff = now - timedelta(days=health_retention_days)
+        outbox_cutoff = now - timedelta(days=outbox_retention_days)
+
+        expired_analysis_ids = list(
+            self.session.scalars(
+                select(AnalysisRecord.id).where(
+                    AnalysisRecord.tenant_id == self.tenant_id,
+                    AnalysisRecord.created_at_utc < findings_cutoff,
+                )
+            )
+        )
+
+        incidents_deleted = 0
+        findings_deleted = 0
+        analyses_deleted = 0
+        if expired_analysis_ids:
+            inc_res = self.session.execute(
+                delete(IncidentRecord).where(
+                    IncidentRecord.tenant_id == self.tenant_id,
+                    IncidentRecord.analysis_id.in_(expired_analysis_ids),
+                )
+            )
+            incidents_deleted += int(getattr(inc_res, "rowcount", 0) or 0)
+
+            fnd_linked_res = self.session.execute(
+                delete(FindingRecord).where(
+                    FindingRecord.tenant_id == self.tenant_id,
+                    FindingRecord.analysis_id.in_(expired_analysis_ids),
+                )
+            )
+            findings_deleted += int(getattr(fnd_linked_res, "rowcount", 0) or 0)
+
+            an_res = self.session.execute(
+                delete(AnalysisRecord).where(
+                    AnalysisRecord.tenant_id == self.tenant_id,
+                    AnalysisRecord.id.in_(expired_analysis_ids),
+                )
+            )
+            analyses_deleted += int(getattr(an_res, "rowcount", 0) or 0)
+
+        fnd_extra_res = self.session.execute(
+            delete(FindingRecord).where(
+                FindingRecord.tenant_id == self.tenant_id,
+                FindingRecord.observed_at_utc < findings_cutoff,
+            )
+        )
+        findings_deleted += int(getattr(fnd_extra_res, "rowcount", 0) or 0)
+
+        health_res = self.session.execute(
+            delete(HealthEventRecord).where(
+                HealthEventRecord.tenant_id == self.tenant_id,
+                HealthEventRecord.recorded_at_utc < health_cutoff,
+            )
+        )
+        health_events_deleted = int(getattr(health_res, "rowcount", 0) or 0)
+
+        outbox_res = self.session.execute(
+            delete(NotificationOutboxRecord).where(
+                NotificationOutboxRecord.tenant_id == self.tenant_id,
+                NotificationOutboxRecord.status.in_(("dispatched", "dead_lettered")),
+                NotificationOutboxRecord.updated_at_utc < outbox_cutoff,
+            )
+        )
+        outbox_events_deleted = int(getattr(outbox_res, "rowcount", 0) or 0)
+
+        audit_res = self.session.execute(
+            delete(AuditEventRecord).where(
+                AuditEventRecord.tenant_id == self.tenant_id,
+                AuditEventRecord.occurred_at_utc < audit_cutoff,
+            )
+        )
+        audit_events_deleted = int(getattr(audit_res, "rowcount", 0) or 0)
+
+        self.record_audit_event(
+            actor="retention_job",
+            action="retention_purge_executed",
+            object_type="tenant",
+            object_id=self.tenant_id,
+            reason="Scheduled tenant retention purge completed.",
+            outcome="ok",
+            correlation_id=correlation_id or str(uuid.uuid4()),
+            metadata={
+                "analyses_deleted": analyses_deleted,
+                "findings_deleted": findings_deleted,
+                "incidents_deleted": incidents_deleted,
+                "health_events_deleted": health_events_deleted,
+                "outbox_events_deleted": outbox_events_deleted,
+                "audit_events_deleted": audit_events_deleted,
+            },
+        )
+        self.session.flush()
+
+        return RetentionPurgeReport(
+            analyses_deleted=analyses_deleted,
+            findings_deleted=findings_deleted,
+            incidents_deleted=incidents_deleted,
+            health_events_deleted=health_events_deleted,
+            outbox_events_deleted=outbox_events_deleted,
+            audit_events_deleted=audit_events_deleted,
+            purged_at_utc=now,
+        )

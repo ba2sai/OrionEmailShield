@@ -26,7 +26,15 @@ _SENSITIVE_KEY_TOKENS = (
 )
 
 _BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9\-._~+/]+=*")
+_BASIC_AUTH_RE = re.compile(r"(?i)\b(Basic\s+)[A-Za-z0-9+/=]{8,}")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
+_URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]*:[^/\s@]+)@")
+_PEM_KEY_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
+)
+_CLOUD_TOKEN_RE = re.compile(
+    r"\b(?:AKIA[0-9A-Z]{16}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"
+)
 _QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:token|access_token|refresh_token|code|secret|key|auth|sig|password)=)[^&\s]+"
 )
@@ -36,9 +44,13 @@ _KV_SECRET_RE = re.compile(
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Scrub bearer tokens, JWTs, query secrets, and key-value credentials from text."""
-    scrubbed = _BEARER_RE.sub(rf"\1{REDACTED}", text)
+    """Scrub bearer/basic auth, JWTs, URL credentials, PEM keys, tokens, and KV secrets."""
+    scrubbed = _PEM_KEY_BLOCK_RE.sub(REDACTED, text)
+    scrubbed = _BEARER_RE.sub(rf"\1{REDACTED}", scrubbed)
+    scrubbed = _BASIC_AUTH_RE.sub(rf"\1{REDACTED}", scrubbed)
     scrubbed = _JWT_RE.sub(REDACTED, scrubbed)
+    scrubbed = _URL_CREDENTIALS_RE.sub(rf"\1{REDACTED}@", scrubbed)
+    scrubbed = _CLOUD_TOKEN_RE.sub(REDACTED, scrubbed)
     scrubbed = _QUERY_SECRET_RE.sub(rf"\1{REDACTED}", scrubbed)
     scrubbed = _KV_SECRET_RE.sub(rf"\1={REDACTED}", scrubbed)
     return scrubbed

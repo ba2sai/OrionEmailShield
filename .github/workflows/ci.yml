@@ -35,7 +35,7 @@ jobs:
           pip install -e . --no-deps
 
       - name: Lint with ruff
-        run: ruff check packages apps tests scripts
+        run: ruff check packages apps tests scripts migrations
 
       - name: Type-check with mypy
         run: mypy packages apps

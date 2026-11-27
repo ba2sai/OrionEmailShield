@@ -32,6 +32,8 @@ TEXT_EXTENSIONS = {
     ".sh",
 }
 
+FORBIDDEN_SECRET_EXTENSIONS = {".pem", ".key", ".p12", ".pfx"}
+
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -77,6 +79,10 @@ def scan_repository(root: Path = REPO_ROOT) -> list[str]:
             continue
         if path.name == ".env":
             violations.append(f"Forbidden local .env file present in repository: {path}")
+            continue
+        if path.suffix.lower() in FORBIDDEN_SECRET_EXTENSIONS:
+            rel_path = path.relative_to(root)
+            violations.append(f"Forbidden key/certificate file present in repository: {rel_path}")
             continue
         if (
             path.suffix.lower() not in TEXT_EXTENSIONS

@@ -46,3 +46,11 @@ class ApiSettings(BaseSettings):
         if value:
             raise ValueError("ORION_PERSIST_RAW_BY_DEFAULT must remain false.")
         return value
+
+    @field_validator("cors_allow_origins")
+    @classmethod
+    def _reject_wildcard_cors(cls, origins: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in origins if item.strip()]
+        if any(item == "*" for item in cleaned):
+            raise ValueError("Wildcard CORS origin '*' is forbidden by S07.")
+        return cleaned

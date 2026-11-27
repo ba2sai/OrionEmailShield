@@ -9,8 +9,11 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from packages.analyzers.rdap_dns.policy import SsrfBlockedError
 from packages.analyzers.scanners.models import ClamAvScanResult, ClamAvStatus, ClamAvVersionInfo
 from packages.privacy.redaction import redact_sensitive_text
+
+DEFAULT_ALLOWED_CLAMAV_HOSTS: frozenset[str] = frozenset({"clamav", "127.0.0.1", "localhost"})
 
 # Official EICAR test file SHA-256 (avoids embedding literal EICAR bytes in source files)
 _EICAR_SHA256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
@@ -109,6 +112,7 @@ class ClamdTcpScanner(ClamAvScanner):
         *,
         host: str = "clamav",
         port: int = 3310,
+        allowed_hosts: frozenset[str] = DEFAULT_ALLOWED_CLAMAV_HOSTS,
         max_stream_bytes: int = 25_000_000,
         timeout_seconds: float = 10.0,
         max_signature_age_hours: float = 48.0,
@@ -116,10 +120,17 @@ class ClamdTcpScanner(ClamAvScanner):
     ) -> None:
         self.host = host
         self.port = port
+        self.allowed_hosts = allowed_hosts
         self.max_stream_bytes = max_stream_bytes
         self.timeout_seconds = timeout_seconds
         self.max_signature_age_hours = max_signature_age_hours
         self._clock = clock or (lambda: datetime.now(UTC))
+
+    def _validate_host(self) -> None:
+        clean_host = self.host.strip().lower().rstrip(".")
+        normalized_allow = {h.strip().lower().rstrip(".") for h in self.allowed_hosts}
+        if not clean_host or clean_host not in normalized_allow:
+            raise SsrfBlockedError(f"ClamAV host '{self.host}' is not in allowed_hosts.")
 
     def _read_bounded_reply(self, sock: socket.socket) -> str:
         chunks = bytearray()
@@ -145,6 +156,18 @@ class ClamdTcpScanner(ClamAvScanner):
                 source=source,
                 scanned_at_utc=now,
                 detail_redacted="payload_exceeds_max_stream_bytes",
+            )
+
+        try:
+            self._validate_host()
+        except SsrfBlockedError as exc:
+            return ClamAvScanResult(
+                status="error",
+                payload_sha256=sha256_hex,
+                payload_size_bytes=len(payload),
+                source=source,
+                scanned_at_utc=now,
+                detail_redacted=redact_sensitive_text(f"ssrf_blocked: {exc}")[:512],
             )
 
         try:
@@ -199,6 +222,7 @@ class ClamdTcpScanner(ClamAvScanner):
     def check_version(self) -> ClamAvVersionInfo:
         now = self._clock()
         try:
+            self._validate_host()
             with socket.create_connection(
                 (self.host, self.port),
                 timeout=self.timeout_seconds,
@@ -206,6 +230,13 @@ class ClamdTcpScanner(ClamAvScanner):
                 sock.settimeout(self.timeout_seconds)
                 sock.sendall(b"zVERSION\x00")
                 raw_reply = self._read_bounded_reply(sock)
+        except SsrfBlockedError as exc:
+            return ClamAvVersionInfo(
+                healthy=False,
+                signatures_stale=True,
+                checked_at_utc=now,
+                detail_redacted=redact_sensitive_text(f"ssrf_blocked: {exc}")[:512],
+            )
         except (TimeoutError, OSError) as exc:
             return ClamAvVersionInfo(
                 healthy=False,
@@ -221,6 +252,7 @@ class ClamdTcpScanner(ClamAvScanner):
 
     def ping(self) -> bool:
         try:
+            self._validate_host()
             with socket.create_connection(
                 (self.host, self.port),
                 timeout=self.timeout_seconds,
@@ -229,7 +261,7 @@ class ClamdTcpScanner(ClamAvScanner):
                 sock.sendall(b"zPING\x00")
                 reply = self._read_bounded_reply(sock).rstrip("\x00\r\n ").strip()
                 return reply == "PONG"
-        except (TimeoutError, OSError):
+        except (SsrfBlockedError, TimeoutError, OSError):
             return False
 
 

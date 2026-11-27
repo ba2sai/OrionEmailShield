@@ -23,7 +23,11 @@ from packages.storage.models import (
     RuleVersionRecord,
     SyncCursorRecord,
 )
-from packages.storage.repository import StorageRepository, TenantIsolationError
+from packages.storage.repository import (
+    RetentionPurgeReport,
+    StorageRepository,
+    TenantIsolationError,
+)
 
 __all__ = [
     "AllowlistRecord",
@@ -38,6 +42,7 @@ __all__ = [
     "MailboxRecord",
     "MessageRefRecord",
     "NotificationOutboxRecord",
+    "RetentionPurgeReport",
     "ReviewRecord",
     "RuleVersionRecord",
     "StorageRepository",

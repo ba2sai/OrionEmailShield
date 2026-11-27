@@ -1,6 +1,7 @@
 """Isolated ClamAV and Rspamd post-delivery scanner adapters (T14)."""
 
 from packages.analyzers.scanners.clamav import (
+    DEFAULT_ALLOWED_CLAMAV_HOSTS,
     ClamAvScanner,
     ClamdTcpScanner,
     MockClamAvScanner,
@@ -23,6 +24,7 @@ from packages.analyzers.scanners.rspamd import (
 )
 
 __all__ = [
+    "DEFAULT_ALLOWED_CLAMAV_HOSTS",
     "DEFAULT_ALLOWED_RSPAMD_HOSTS",
     "ClamAvScanResult",
     "ClamAvScanner",

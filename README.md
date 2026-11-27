@@ -50,13 +50,13 @@ Servicio administrado de detección explicable y respuesta supervisada a amenaza
 └── scripts/                 # Verificaciones locales (secretos/PII)
 ```
 
-## Requisitos y ejecución local (Python 3.12)
+## Requisitos y ejecución local (Python 3.12–3.14)
 
-Ver [docs/runbooks/local-development.md](docs/runbooks/local-development.md) para Linux (Ubuntu 24.04 LTS) y Windows:
+Ver [docs/runbooks/local-development.md](docs/runbooks/local-development.md) para Linux (Ubuntu 24.04 LTS / 26.04 LTS) y Windows:
 
 ```bash
-# 1. Crear entorno virtual con Python 3.12 e instalar lockfile
-python3.12 -m venv .venv
+# 1. Crear entorno virtual con Python 3.12–3.14 e instalar lockfile
+python3 -m venv .venv
 source .venv/bin/activate        # En Windows: .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.lock
 pip install -e . --no-deps

@@ -1,15 +1,15 @@
 # Runbook de Desarrollo Local (Fase 1 — Offline)
 
 ## Requisitos previos
-- **Python 3.12** (paridad con Ubuntu 24.04 LTS; evitar versiones no fijadas).
+- **Python 3.12–3.14** (compatible con Ubuntu 24.04 LTS y Ubuntu 26.04 LTS).
 - **Docker Engine + Docker Compose v2** (para validación de configuración y T12+ en adelante).
 - **Git** con soporte LF (`.gitattributes`).
 
 ## Configuración reproducible
 
-### Linux (Ubuntu 24.04 LTS)
+### Linux (Ubuntu 24.04 LTS / 26.04 LTS)
 ```bash
-python3.12 -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 pip install -r requirements-dev.lock

@@ -1,6 +1,6 @@
 # Matriz de Controles de Seguridad Obligatorios (S01–S14)
 
-Estado al cierre de **Fase 1 (T10–T14)**.
+Estado al cierre de **Fase 1 (T10–T15)**.
 
 | Control | Objetivo de seguridad | Implementación / Evidencia en T10–T12 | Estado Fase 1 | Siguiente verificación |
 | :--- | :--- | :--- | :--- | :--- |

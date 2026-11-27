@@ -14,10 +14,12 @@ from sqlalchemy.orm import Session
 from packages.connectors.base.models import RawMessageRef, SyncCursor
 from packages.normalization.dto import NormalizedEmailDTO
 from packages.privacy.redaction import redact_mapping, redact_sensitive_text
+from packages.rules.models import RuleFinding
 from packages.storage.base import utc_now
 from packages.storage.models import (
     AnalysisRecord,
     AuditEventRecord,
+    FindingRecord,
     HealthEventRecord,
     IncidentRecord,
     JobRecord,
@@ -558,6 +560,34 @@ class StorageRepository:
                 )
 
         return existing_analysis, incident
+
+    def record_findings(
+        self,
+        *,
+        analysis_id: uuid.UUID,
+        findings: tuple[RuleFinding, ...] | list[RuleFinding],
+    ) -> list[FindingRecord]:
+        """Persist redacted explainable rule findings linked to an analysis."""
+        created: list[FindingRecord] = []
+        for item in findings:
+            rec = FindingRecord(
+                tenant_id=self.tenant_id,
+                analysis_id=analysis_id,
+                rule_id=item.rule_id,
+                rule_version_str=item.rule_version,
+                state=item.state,
+                weight=item.weight,
+                confidence=item.confidence,
+                source=item.source,
+                observation_redacted=redact_sensitive_text(item.observation_redacted)[:512],
+                evidence_redacted_json=redact_mapping(item.evidence_redacted),
+                observed_at_utc=item.observed_at_utc,
+            )
+            self.session.add(rec)
+            created.append(rec)
+        if created:
+            self.session.flush()
+        return created
 
     def enqueue_outbox_idempotent(
         self,

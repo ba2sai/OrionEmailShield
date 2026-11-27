@@ -17,6 +17,7 @@ coverage==7.17.5
 cyclonedx-bom==9.0.0
 cyclonedx-python-lib==11.13.0
 defusedxml==0.7.1
+dnspython==2.9.2
 fastapi==0.165.0
 filelock==4.3.1
 fqdn==1.6.0

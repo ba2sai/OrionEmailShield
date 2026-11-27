@@ -1,6 +1,6 @@
 # Matriz de Controles de Seguridad Obligatorios (S01–S14)
 
-Estado al cierre de **Fase 1 (T10–T12)**.
+Estado al cierre de **Fase 1 (T10–T13)**.
 
 | Control | Objetivo de seguridad | Implementación / Evidencia en T10–T12 | Estado Fase 1 | Siguiente verificación |
 | :--- | :--- | :--- | :--- | :--- |
@@ -8,7 +8,7 @@ Estado al cierre de **Fase 1 (T10–T12)**.
 | **S02** | Aislamiento por cliente, RBAC deny-by-default y validación de tenant | `.env.example` fija `ORION_INSTANCE_ID` y `ORION_TENANT_ID` por instancia; `StorageRepository` valida `tenant_id` en cada operación (`TenantIsolationError`); arquitectura dedicada en `ADR-0001`/`ADR-0002`. | Implementado (DB repo) | T40 (RBAC/IDOR API) |
 | **S03** | Gestión de secretos fuera de Git, imágenes, logs y frontend | `.gitignore` bloquea `.env`/`*.key`/`*.pem`; `.env.example` solo placeholders; `SyncCursor`/`SyncCursorRecord` enmascaran tokens; `redaction.py` limpia errores antes de DB/outbox/audit; `check_secrets_and_pii.py` y `gitleaks` en CI. | Implementado | T22/T32 (vault/permisos `0600` en Linux) |
 | **S04** | Red endurecida, sin puertos públicos para DB/Redis/analizadores | `infra/compose/docker-compose.yml` usa red `internal: true` sin `ports:` públicos; `docker-compose.dev.yml` restringe a `127.0.0.1`; `apps/api/config.py` default `127.0.0.1`. | Implementado (Compose) | T16 / T22 / T32 (UFW + WireGuard en Ubuntu) |
-| **S05** | Sin fetch de URLs del correo en MVP / protección SSRF | `html_sanitizer.py` bloquea carga remota sin abrir conexiones; `ExtractedUrl` elimina query tokens; `test_no_network_or_execution.py` falla ante cualquier `socket`/`getaddrinfo`. | Implementado (MVP offline) | T13 (allowlist RDAP/DNS), T16 (tests SSRF) |
+| **S05** | Sin fetch de URLs del correo en MVP / protección SSRF | `html_sanitizer.py` bloquea carga remota; `ExtractedUrl` elimina query tokens; `packages/analyzers/rdap_dns` minimiza a `eTLD+1`, rechaza URLs/IPs/confidenciales y aplica guardia SSRF (`ADR-0003`: HTTPS allowlist, sin redirects, bloqueo loopback/RFC1918/metadata/CGNAT). | Implementado (`T11` + `T13`) | T16 (tests SSRF integrales) |
 | **S06** | Defensa contra malware, MIME hostil y zip bombs | `MimeParserLimits`, `BoundedMimeParser`, `archive_guard.py` (streaming en memoria, anti zip-bomb, detección cifrado/corrupto/traversal); Compose `read_only`, `cap_drop: ALL`, `no-new-privileges`, límites CPU/RAM/PIDs, sin `docker.sock`. | Implementado (parser + Compose) | T14 (Rspamd + ClamAV aislados + EICAR) |
 | **S07** | Seguridad de aplicación (Pydantic, escaping XSS, CSP, CORS restrictivo, SQL parametrizado) | Modelos Pydantic `extra="forbid"`; SQLAlchemy 2.0 parametrizado (`test_sqli_strings_are_safely_parameterized_and_secrets_redacted`); `html_sanitizer.py` y headers CSP/nosniff/DENY. | Implementado (API + DB) | T40 (CSRF/sesiones/RBAC) |
 | **S08** | IA desactivada por defecto y aislamiento contra prompt injection | `ORION_AI_ENABLED=false` en `.env.example`, `instance_config` y `/v1/health`; `ADR-0001` prohíbe LLM en MVP. | Desactivada por defecto | T60 (Fase 6, fuera de MVP) |

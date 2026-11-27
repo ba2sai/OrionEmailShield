@@ -1,1 +1,41 @@
-"""Analyzers package placeholder (RDAP/DNS, Rspamd, ClamAV in Phase 1 T13–T14)."""
+"""Threat analyzers package (T13: passive RDAP/DNS; T14: Rspamd & ClamAV)."""
+
+from packages.analyzers.rdap_dns import (
+    DnsProvider,
+    DnspythonDnsProvider,
+    DnsResult,
+    DomainIntelCache,
+    DomainIntelligenceResult,
+    DomainIntelService,
+    DomainLookupPolicy,
+    HttpRdapProvider,
+    InMemoryDomainIntelCache,
+    LookupStatus,
+    MockDnsProvider,
+    MockRdapProvider,
+    RdapProvider,
+    RdapResult,
+    RedisDomainIntelCache,
+    SlidingWindowRateLimiter,
+    SsrfBlockedError,
+)
+
+__all__ = [
+    "DnsProvider",
+    "DnsResult",
+    "DnspythonDnsProvider",
+    "DomainIntelCache",
+    "DomainIntelService",
+    "DomainIntelligenceResult",
+    "DomainLookupPolicy",
+    "HttpRdapProvider",
+    "InMemoryDomainIntelCache",
+    "LookupStatus",
+    "MockDnsProvider",
+    "MockRdapProvider",
+    "RdapProvider",
+    "RdapResult",
+    "RedisDomainIntelCache",
+    "SlidingWindowRateLimiter",
+    "SsrfBlockedError",
+]

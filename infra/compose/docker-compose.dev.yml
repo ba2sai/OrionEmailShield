@@ -4,8 +4,12 @@
 services:
   postgres:
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${ORION_DEV_PG_PORT:-5432}:5432"
 
   redis:
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${ORION_DEV_REDIS_PORT:-6379}:6379"
+
+networks:
+  orion_internal:
+    internal: false

@@ -16,6 +16,10 @@ dependencies = [
     "uvicorn>=0.32.0,<1.0.0",
     "idna>=3.10,<4.0",
     "publicsuffix2>=2.20191221",
+    "sqlalchemy>=2.0.36,<3.0.0",
+    "alembic>=1.14.0,<2.0.0",
+    "psycopg[binary]>=3.2.0,<4.0.0",
+    "redis>=5.2.0,<8.0.0",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +43,9 @@ minversion = "8.0"
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+markers = [
+    "integration: integration tests requiring live PostgreSQL and Redis",
+]
 
 [tool.coverage.run]
 source = ["packages", "apps"]

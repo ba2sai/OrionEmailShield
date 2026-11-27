@@ -1,0 +1,712 @@
+"""Tenant-isolated, parameterized repository for idempotent persistence, leases, DLQ, and outbox."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from packages.connectors.base.models import RawMessageRef, SyncCursor
+from packages.normalization.dto import NormalizedEmailDTO
+from packages.privacy.redaction import redact_mapping, redact_sensitive_text
+from packages.storage.base import utc_now
+from packages.storage.models import (
+    AnalysisRecord,
+    AuditEventRecord,
+    HealthEventRecord,
+    IncidentRecord,
+    JobRecord,
+    MailboxRecord,
+    MessageRefRecord,
+    NotificationOutboxRecord,
+    SyncCursorRecord,
+)
+
+
+class TenantIsolationError(PermissionError):
+    """Raised whenever an operation attempts to access or write across tenant boundaries (S02)."""
+
+
+class StorageRepository:
+    """Repository enforcing tenant isolation, parameterized SQL, idempotency, and log redaction."""
+
+    def __init__(self, session: Session, tenant_id: str) -> None:
+        clean_tenant = tenant_id.strip()
+        if not clean_tenant:
+            raise ValueError("tenant_id must be non-empty.")
+        self.session = session
+        self.tenant_id = clean_tenant
+
+    def _assert_tenant(self, candidate_tenant_id: str) -> None:
+        if candidate_tenant_id != self.tenant_id:
+            raise TenantIsolationError(
+                f"Cross-tenant access denied: expected '{self.tenant_id}', "
+                f"got '{candidate_tenant_id}'."
+            )
+
+    def upsert_mailbox(
+        self,
+        *,
+        provider: str,
+        tenant_id: str,
+        mailbox_id: str,
+        address_pseudonym: str,
+        folders: tuple[str, ...] = ("Inbox",),
+        is_active: bool = True,
+    ) -> MailboxRecord:
+        self._assert_tenant(tenant_id)
+        stmt = select(MailboxRecord).where(
+            MailboxRecord.provider == provider,
+            MailboxRecord.tenant_id == self.tenant_id,
+            MailboxRecord.mailbox_id == mailbox_id,
+        )
+        existing = self.session.scalar(stmt)
+        if existing is not None:
+            existing.address_pseudonym = address_pseudonym[:256]
+            existing.folders_json = list(folders)
+            existing.is_active = is_active
+            existing.updated_at_utc = utc_now()
+            self.session.flush()
+            return existing
+
+        record = MailboxRecord(
+            provider=provider,
+            tenant_id=self.tenant_id,
+            mailbox_id=mailbox_id,
+            address_pseudonym=address_pseudonym[:256],
+            folders_json=list(folders),
+            is_active=is_active,
+        )
+        self.session.add(record)
+        self.session.flush()
+        return record
+
+    def get_sync_cursor(
+        self,
+        *,
+        provider: str,
+        mailbox_id: str,
+        folder_id: str,
+    ) -> SyncCursorRecord | None:
+        stmt = select(SyncCursorRecord).where(
+            SyncCursorRecord.provider == provider,
+            SyncCursorRecord.tenant_id == self.tenant_id,
+            SyncCursorRecord.mailbox_id == mailbox_id,
+            SyncCursorRecord.folder_id == folder_id,
+        )
+        return self.session.scalar(stmt)
+
+    def save_sync_cursor(
+        self,
+        cursor: SyncCursor,
+        *,
+        status: str = "active",
+        mailbox_pk: uuid.UUID | None = None,
+    ) -> SyncCursorRecord:
+        self._assert_tenant(cursor.tenant_id)
+        existing = self.get_sync_cursor(
+            provider=cursor.provider.value,
+            mailbox_id=cursor.mailbox_id,
+            folder_id=cursor.folder_id,
+        )
+        if existing is not None:
+            existing.opaque_token_encrypted = cursor.opaque_token
+            existing.status = status
+            existing.last_synced_at_utc = cursor.updated_at_utc
+            existing.updated_at_utc = utc_now()
+            if mailbox_pk is not None:
+                existing.mailbox_pk = mailbox_pk
+            self.session.flush()
+            return existing
+
+        record = SyncCursorRecord(
+            mailbox_pk=mailbox_pk,
+            provider=cursor.provider.value,
+            tenant_id=self.tenant_id,
+            mailbox_id=cursor.mailbox_id,
+            folder_id=cursor.folder_id,
+            opaque_token_encrypted=cursor.opaque_token,
+            status=status,
+            last_synced_at_utc=cursor.updated_at_utc,
+        )
+        self.session.add(record)
+        self.session.flush()
+        return record
+
+    def set_sync_cursor_status(
+        self,
+        *,
+        provider: str,
+        mailbox_id: str,
+        folder_id: str,
+        status: str,
+    ) -> SyncCursorRecord:
+        existing = self.get_sync_cursor(
+            provider=provider,
+            mailbox_id=mailbox_id,
+            folder_id=folder_id,
+        )
+        if existing is not None:
+            existing.status = status
+            existing.updated_at_utc = utc_now()
+            self.session.flush()
+            return existing
+
+        record = SyncCursorRecord(
+            provider=provider,
+            tenant_id=self.tenant_id,
+            mailbox_id=mailbox_id,
+            folder_id=folder_id,
+            opaque_token_encrypted=None,
+            status=status,
+        )
+        self.session.add(record)
+        self.session.flush()
+        return record
+
+    def register_message_and_job_idempotent(
+        self,
+        message_ref: RawMessageRef,
+        *,
+        max_attempts: int = 5,
+        mailbox_pk: uuid.UUID | None = None,
+    ) -> tuple[MessageRefRecord, JobRecord, bool]:
+        """Insert message_ref + job once; return (msg_ref, job, created_new) on replay."""
+        self._assert_tenant(message_ref.tenant_id)
+        provider_val = message_ref.provider.value
+        idempotency_key = (
+            f"analyze:{provider_val}:{message_ref.mailbox_id}:{message_ref.immutable_id}"
+        )
+
+        existing_msg = self.session.scalar(
+            select(MessageRefRecord).where(
+                MessageRefRecord.provider == provider_val,
+                MessageRefRecord.tenant_id == self.tenant_id,
+                MessageRefRecord.mailbox_id == message_ref.mailbox_id,
+                MessageRefRecord.immutable_id == message_ref.immutable_id,
+            )
+        )
+        if existing_msg is not None:
+            existing_job = self.session.scalar(
+                select(JobRecord).where(
+                    JobRecord.tenant_id == self.tenant_id,
+                    JobRecord.idempotency_key == idempotency_key,
+                )
+            )
+            if existing_job is not None:
+                return existing_msg, existing_job, False
+            job = JobRecord(
+                tenant_id=self.tenant_id,
+                message_ref_id=existing_msg.id,
+                job_type="analyze_message",
+                idempotency_key=idempotency_key,
+                status="pending",
+                max_attempts=max_attempts,
+            )
+            self.session.add(job)
+            self.session.flush()
+            return existing_msg, job, True
+
+        try:
+            with self.session.begin_nested():
+                msg_record = MessageRefRecord(
+                    mailbox_pk=mailbox_pk,
+                    provider=provider_val,
+                    tenant_id=self.tenant_id,
+                    mailbox_id=message_ref.mailbox_id,
+                    folder_id=message_ref.folder_id,
+                    immutable_id=message_ref.immutable_id,
+                    received_at_utc=message_ref.received_at_utc,
+                    status="queued",
+                )
+                self.session.add(msg_record)
+                self.session.flush()
+
+                job_record = JobRecord(
+                    tenant_id=self.tenant_id,
+                    message_ref_id=msg_record.id,
+                    job_type="analyze_message",
+                    idempotency_key=idempotency_key,
+                    status="pending",
+                    max_attempts=max_attempts,
+                )
+                self.session.add(job_record)
+                self.session.flush()
+                return msg_record, job_record, True
+        except IntegrityError:
+            msg_retry = self.session.scalar(
+                select(MessageRefRecord).where(
+                    MessageRefRecord.provider == provider_val,
+                    MessageRefRecord.tenant_id == self.tenant_id,
+                    MessageRefRecord.mailbox_id == message_ref.mailbox_id,
+                    MessageRefRecord.immutable_id == message_ref.immutable_id,
+                )
+            )
+            job_retry = self.session.scalar(
+                select(JobRecord).where(
+                    JobRecord.tenant_id == self.tenant_id,
+                    JobRecord.idempotency_key == idempotency_key,
+                )
+            )
+            if msg_retry is None or job_retry is None:
+                raise
+            return msg_retry, job_retry, False
+
+    def get_job(self, job_id: uuid.UUID) -> JobRecord | None:
+        return self.session.scalar(
+            select(JobRecord).where(
+                JobRecord.id == job_id,
+                JobRecord.tenant_id == self.tenant_id,
+            )
+        )
+
+    def get_message_ref(self, message_ref_id: uuid.UUID) -> MessageRefRecord | None:
+        return self.session.scalar(
+            select(MessageRefRecord).where(
+                MessageRefRecord.id == message_ref_id,
+                MessageRefRecord.tenant_id == self.tenant_id,
+            )
+        )
+
+    def lease_next_due_job(
+        self,
+        *,
+        worker_id: str,
+        lease_seconds: int = 300,
+        now_utc: datetime | None = None,
+        job_id: uuid.UUID | None = None,
+    ) -> JobRecord | None:
+        """Atomically lease one due pending/retry_scheduled job for processing."""
+        now = now_utc or utc_now()
+        conditions = [
+            JobRecord.tenant_id == self.tenant_id,
+            JobRecord.status.in_(("pending", "retry_scheduled")),
+            JobRecord.next_run_at_utc <= now,
+            or_(JobRecord.leased_until_utc.is_(None), JobRecord.leased_until_utc <= now),
+        ]
+        if job_id is not None:
+            conditions.append(JobRecord.id == job_id)
+
+        stmt = (
+            select(JobRecord)
+            .where(and_(*conditions))
+            .order_by(JobRecord.next_run_at_utc.asc(), JobRecord.created_at_utc.asc())
+            .limit(1)
+        )
+        if self.session.bind is not None and self.session.bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
+
+        job = self.session.scalar(stmt)
+        if job is None:
+            return None
+
+        job.status = "leased"
+        job.leased_by = worker_id[:128]
+        job.leased_until_utc = now + timedelta(seconds=lease_seconds)
+        job.updated_at_utc = now
+
+        msg_ref = self.get_message_ref(job.message_ref_id)
+        if msg_ref is not None and msg_ref.status == "queued":
+            msg_ref.status = "processing"
+            msg_ref.updated_at_utc = now
+
+        self.session.flush()
+        return job
+
+    def reclaim_stale_leases(
+        self,
+        *,
+        now_utc: datetime | None = None,
+    ) -> int:
+        """Return expired worker leases back to retry_scheduled so crashed jobs recover."""
+        now = now_utc or utc_now()
+        stmt = select(JobRecord).where(
+            JobRecord.tenant_id == self.tenant_id,
+            JobRecord.status == "leased",
+            JobRecord.leased_until_utc.is_not(None),
+            JobRecord.leased_until_utc <= now,
+        )
+        stale_jobs = list(self.session.scalars(stmt))
+        for job in stale_jobs:
+            job.status = "retry_scheduled"
+            job.leased_by = None
+            job.leased_until_utc = None
+            job.next_run_at_utc = now
+            job.last_error_code = "lease_expired"
+            job.last_error_redacted = "Worker lease expired before completion; job rescheduled."
+            job.updated_at_utc = now
+        if stale_jobs:
+            self.session.flush()
+        return len(stale_jobs)
+
+    def mark_job_succeeded(
+        self,
+        job: JobRecord,
+        *,
+        message_status: str,
+        raw_sha256: str | None = None,
+        now_utc: datetime | None = None,
+    ) -> None:
+        self._assert_tenant(job.tenant_id)
+        now = now_utc or utc_now()
+        job.status = "succeeded"
+        job.leased_by = None
+        job.leased_until_utc = None
+        job.last_error_code = None
+        job.last_error_redacted = None
+        job.updated_at_utc = now
+
+        msg_ref = self.get_message_ref(job.message_ref_id)
+        if msg_ref is not None:
+            msg_ref.status = message_status
+            if raw_sha256 is not None:
+                msg_ref.raw_sha256 = raw_sha256
+            msg_ref.updated_at_utc = now
+        self.session.flush()
+
+    def fail_job_with_retry_or_dlq(
+        self,
+        job: JobRecord,
+        *,
+        error_code: str,
+        error_detail: str,
+        retry_delay_seconds: float,
+        correlation_id: str,
+        now_utc: datetime | None = None,
+    ) -> bool:
+        """Increment attempts; schedule retry or move to DLQ (returns True if dead-lettered)."""
+        self._assert_tenant(job.tenant_id)
+        now = now_utc or utc_now()
+        redacted_detail = redact_sensitive_text(error_detail)[:512]
+        job.attempt_count += 1
+        job.leased_by = None
+        job.leased_until_utc = None
+        job.last_error_code = error_code[:64]
+        job.last_error_redacted = redacted_detail
+        job.updated_at_utc = now
+
+        dead_lettered = job.attempt_count >= job.max_attempts
+        msg_ref = self.get_message_ref(job.message_ref_id)
+
+        if dead_lettered:
+            job.status = "dead_lettered"
+            if msg_ref is not None:
+                msg_ref.status = "dead_lettered"
+                msg_ref.updated_at_utc = now
+
+            self.enqueue_outbox_idempotent(
+                idempotency_key=f"dlq:{job.id}",
+                event_type="job_dead_lettered",
+                aggregate_type="job",
+                aggregate_id=str(job.id),
+                payload={
+                    "job_id": str(job.id),
+                    "message_ref_id": str(job.message_ref_id),
+                    "error_code": job.last_error_code,
+                    "detail": redacted_detail,
+                    "attempts": job.attempt_count,
+                },
+            )
+            self.record_health_event(
+                component="worker",
+                status="error",
+                detail=f"Job dead-lettered ({job.last_error_code}): {redacted_detail}",
+                metrics={"job_id": str(job.id), "attempts": job.attempt_count},
+            )
+            self.record_audit_event(
+                actor="worker",
+                action="job_dead_lettered",
+                object_type="job",
+                object_id=str(job.id),
+                reason=redacted_detail,
+                outcome="dead_lettered",
+                correlation_id=correlation_id,
+                metadata={"error_code": job.last_error_code, "attempts": job.attempt_count},
+            )
+        else:
+            job.status = "retry_scheduled"
+            job.next_run_at_utc = now + timedelta(seconds=max(0.0, retry_delay_seconds))
+            if msg_ref is not None:
+                msg_ref.status = "failed"
+                msg_ref.updated_at_utc = now
+
+            self.record_audit_event(
+                actor="worker",
+                action="job_retry_scheduled",
+                object_type="job",
+                object_id=str(job.id),
+                reason=redacted_detail,
+                outcome="retry_scheduled",
+                correlation_id=correlation_id,
+                metadata={
+                    "error_code": job.last_error_code,
+                    "attempt": job.attempt_count,
+                    "delay_seconds": round(retry_delay_seconds, 2),
+                },
+            )
+
+        self.session.flush()
+        return dead_lettered
+
+    def record_analysis_and_incident_idempotent(
+        self,
+        *,
+        message_ref_id: uuid.UUID,
+        dto: NormalizedEmailDTO,
+        policy_version: str,
+        correlation_id: str,
+        incident_severity: str | None = None,
+        incident_score: int = 0,
+        classification_label: str = "suspicion",
+        incident_summary: str | None = None,
+    ) -> tuple[AnalysisRecord, IncidentRecord | None]:
+        """Persist minimized analysis and optional deduplicated incident/outbox idempotently."""
+        self._assert_tenant(dto.tenant_id)
+        existing_analysis = self.session.scalar(
+            select(AnalysisRecord).where(
+                AnalysisRecord.tenant_id == self.tenant_id,
+                AnalysisRecord.message_ref_id == message_ref_id,
+                AnalysisRecord.parser_version == dto.parser_version,
+                AnalysisRecord.policy_version == policy_version,
+            )
+        )
+        if existing_analysis is None:
+            summary_payload = redact_mapping(
+                {
+                    "provider": dto.provider.value,
+                    "parse_status": dto.parse_status,
+                    "parts_inspected": dto.parts_inspected,
+                    "max_depth_seen": dto.max_depth_seen,
+                    "anomalies": list(dto.anomalies),
+                    "unique_domains_ascii": list(dto.unique_domains_ascii),
+                    "registrable_domains": list(dto.registrable_domains),
+                    "attachments_count": len(dto.attachments),
+                    "attachment_sha256s": [a.sha256 for a in dto.attachments],
+                    "archive_statuses": [a.archive_inspection_status for a in dto.attachments],
+                    "trusted_auth": dto.trusted_upstream_auth.model_dump(mode="json"),
+                    "raw_persisted": dto.raw_persisted,
+                }
+            )
+            existing_analysis = AnalysisRecord(
+                tenant_id=self.tenant_id,
+                message_ref_id=message_ref_id,
+                parser_version=dto.parser_version,
+                policy_version=policy_version,
+                parse_status=dto.parse_status,
+                raw_sha256=dto.raw_sha256,
+                text_sha256=dto.text_sha256,
+                summary_json=summary_payload,
+            )
+            self.session.add(existing_analysis)
+            self.session.flush()
+
+        incident: IncidentRecord | None = None
+        if incident_severity is not None:
+            inc_key = f"incident:{message_ref_id}:{policy_version}"
+            incident = self.session.scalar(
+                select(IncidentRecord).where(
+                    IncidentRecord.tenant_id == self.tenant_id,
+                    IncidentRecord.idempotency_key == inc_key,
+                )
+            )
+            if incident is None:
+                redacted_summary = redact_sensitive_text(
+                    incident_summary or f"Anomalies detected ({dto.parse_status})"
+                )[:512]
+                incident = IncidentRecord(
+                    tenant_id=self.tenant_id,
+                    message_ref_id=message_ref_id,
+                    analysis_id=existing_analysis.id,
+                    idempotency_key=inc_key,
+                    severity=incident_severity,
+                    score=incident_score,
+                    classification_label=classification_label,
+                    status="open",
+                    summary_redacted=redacted_summary,
+                )
+                self.session.add(incident)
+                self.session.flush()
+
+                self.enqueue_outbox_idempotent(
+                    idempotency_key=f"alert:{inc_key}",
+                    event_type="incident_opened",
+                    aggregate_type="incident",
+                    aggregate_id=str(incident.id),
+                    payload={
+                        "incident_id": str(incident.id),
+                        "message_ref_id": str(message_ref_id),
+                        "severity": incident.severity,
+                        "classification": incident.classification_label,
+                        "anomalies": list(dto.anomalies),
+                    },
+                )
+                self.record_audit_event(
+                    actor="worker",
+                    action="incident_created",
+                    object_type="incident",
+                    object_id=str(incident.id),
+                    reason=redacted_summary,
+                    outcome="open",
+                    policy_version=policy_version,
+                    correlation_id=correlation_id,
+                    metadata={"severity": incident.severity, "score": incident.score},
+                )
+
+        return existing_analysis, incident
+
+    def enqueue_outbox_idempotent(
+        self,
+        *,
+        idempotency_key: str,
+        event_type: str,
+        aggregate_type: str,
+        aggregate_id: str,
+        payload: Mapping[str, Any],
+        max_attempts: int = 5,
+    ) -> tuple[NotificationOutboxRecord, bool]:
+        existing = self.session.scalar(
+            select(NotificationOutboxRecord).where(
+                NotificationOutboxRecord.tenant_id == self.tenant_id,
+                NotificationOutboxRecord.idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None:
+            return existing, False
+
+        record = NotificationOutboxRecord(
+            tenant_id=self.tenant_id,
+            idempotency_key=idempotency_key,
+            event_type=event_type[:64],
+            aggregate_type=aggregate_type[:64],
+            aggregate_id=aggregate_id[:256],
+            payload_redacted_json=redact_mapping(payload),
+            status="pending",
+            max_attempts=max_attempts,
+        )
+        self.session.add(record)
+        self.session.flush()
+        return record, True
+
+    def list_due_outbox(
+        self,
+        *,
+        limit: int = 50,
+        now_utc: datetime | None = None,
+    ) -> list[NotificationOutboxRecord]:
+        now = now_utc or utc_now()
+        stmt = (
+            select(NotificationOutboxRecord)
+            .where(
+                NotificationOutboxRecord.tenant_id == self.tenant_id,
+                NotificationOutboxRecord.status.in_(("pending", "retry_scheduled")),
+                NotificationOutboxRecord.next_attempt_at_utc <= now,
+            )
+            .order_by(NotificationOutboxRecord.created_at_utc.asc())
+            .limit(limit)
+        )
+        return list(self.session.scalars(stmt))
+
+    def mark_outbox_dispatched(
+        self,
+        event: NotificationOutboxRecord,
+        *,
+        now_utc: datetime | None = None,
+    ) -> None:
+        self._assert_tenant(event.tenant_id)
+        now = now_utc or utc_now()
+        event.status = "dispatched"
+        event.dispatched_at_utc = now
+        event.last_error_redacted = None
+        event.updated_at_utc = now
+        self.session.flush()
+
+    def fail_outbox_with_retry_or_dlq(
+        self,
+        event: NotificationOutboxRecord,
+        *,
+        error_detail: str,
+        retry_delay_seconds: float,
+        now_utc: datetime | None = None,
+    ) -> bool:
+        self._assert_tenant(event.tenant_id)
+        now = now_utc or utc_now()
+        event.attempt_count += 1
+        event.last_error_redacted = redact_sensitive_text(error_detail)[:512]
+        event.updated_at_utc = now
+        dead = event.attempt_count >= event.max_attempts
+        if dead:
+            event.status = "dead_lettered"
+        else:
+            event.status = "retry_scheduled"
+            event.next_attempt_at_utc = now + timedelta(seconds=max(0.0, retry_delay_seconds))
+        self.session.flush()
+        return dead
+
+    def record_audit_event(
+        self,
+        *,
+        actor: str,
+        action: str,
+        object_type: str,
+        object_id: str,
+        reason: str,
+        outcome: str,
+        correlation_id: str,
+        policy_version: str = "0.1.0",
+        metadata: Mapping[str, Any] | None = None,
+    ) -> AuditEventRecord:
+        record = AuditEventRecord(
+            tenant_id=self.tenant_id,
+            actor=actor[:128],
+            action=action[:128],
+            object_type=object_type[:64],
+            object_id=object_id[:256],
+            reason=redact_sensitive_text(reason)[:512],
+            outcome=outcome[:32],
+            policy_version=policy_version[:32],
+            correlation_id=correlation_id[:128],
+            metadata_redacted_json=redact_mapping(metadata or {}),
+        )
+        self.session.add(record)
+        self.session.flush()
+        return record
+
+    def record_health_event(
+        self,
+        *,
+        component: str,
+        status: str,
+        detail: str = "",
+        metrics: Mapping[str, Any] | None = None,
+    ) -> HealthEventRecord:
+        record = HealthEventRecord(
+            tenant_id=self.tenant_id,
+            component=component[:64],
+            status=status[:32],
+            detail_redacted=redact_sensitive_text(detail)[:512],
+            metrics_json=redact_mapping(metrics or {}),
+        )
+        self.session.add(record)
+        self.session.flush()
+        return record
+
+    def get_observed_message_states(
+        self,
+        *,
+        provider: str,
+        mailbox_id: str,
+        since_utc: datetime,
+    ) -> dict[str, str]:
+        """Return mapping of immutable_id -> status for mailbox reconciliation."""
+        stmt = select(MessageRefRecord.immutable_id, MessageRefRecord.status).where(
+            MessageRefRecord.provider == provider,
+            MessageRefRecord.tenant_id == self.tenant_id,
+            MessageRefRecord.mailbox_id == mailbox_id,
+            MessageRefRecord.received_at_utc >= since_utc,
+        )
+        return {row[0]: row[1] for row in self.session.execute(stmt).all()}

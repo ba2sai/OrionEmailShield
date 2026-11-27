@@ -23,9 +23,9 @@ def test_g1_offline_demo_runs_zero_network_and_preserves_invariants(
 
     report = run_demo(iterations=1)
 
-    assert report.corpus_size == 11
-    assert len(report.outcomes) == 11
-    assert report.latency.sample_count == 11
+    assert report.corpus_size == 12
+    assert len(report.outcomes) == 12
+    assert report.latency.sample_count == 12
     assert report.latency.p95_ms >= 0.0
     assert report.all_deletion_proofs_verified is True
     assert report.residual_ephemeral_files == 0
@@ -44,6 +44,7 @@ def test_g1_offline_demo_runs_zero_network_and_preserves_invariants(
     assert by_id["02_legit_en_new_known_domain.eml"].allowlist_applied is True
     assert by_id["04_suspect_lawyer_pattern.eml"].score >= 60
     assert by_id["04_suspect_lawyer_pattern.eml"].classification_label == "suspicion"
-    assert by_id["10_synthetic_eicar_attachment.eml"].score == 100
-    assert by_id["10_synthetic_eicar_attachment.eml"].classification_label == "confirmed_malware"
-    assert by_id["11_synthetic_encrypted_zip.eml"].classification_label == "unanalyzable"
+    assert by_id["10_redacted_osint_suspicion_unknown_age.eml"].classification_label == "suspicion"
+    assert by_id["11_synthetic_eicar_attachment.eml"].score == 100
+    assert by_id["11_synthetic_eicar_attachment.eml"].classification_label == "confirmed_malware"
+    assert by_id["12_synthetic_encrypted_zip.eml"].classification_label == "unanalyzable"

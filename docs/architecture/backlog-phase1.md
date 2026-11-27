@@ -16,9 +16,17 @@
 | **T16** | T10–T15 | `done` | Revisión integral `S01–S14`, ampliación de threat model y pruebas negativas de SSRF, XSS, IDOR, secretos, logs, permisos, red aislada y retención/borrado. | Cero hallazgos críticos o altos sin mitigar; excepciones documentadas y aprobadas. |
 | **G1** | T16 | `done` | **Gate 1:** Demo offline completa (`scripts/run_g1_offline_demo.py`), reporte de pruebas/cobertura/latencia p95 ([gate-G1-report.md](gate-G1-report.md)) y revisión de seguridad. | Aprobación explícita antes de iniciar Fase 2 o tocar cuentas reales. |
 
-## Referencia de fases fuera de alcance actual (no implementar sin gate)
+## Fase 0 (`T00–T03`, `G0` — Validación comercial y autorización previa a datos reales)
 
-- **Fase 0 (`T00–T03`, `G0`):** Entrevistas, inventario sin credenciales, contrato piloto y Ley 81, corpus ampliado, autorización G0.
+| ID | Dependencias | Estado | Descripción y alcance | Criterios de aceptación |
+| :--- | :--- | :--- | :--- | :--- |
+| **T00** | — | `template_ready` | Plantilla de entrevista e inventario sin credenciales ([T00-ficha-levantamiento-cliente.md](../phase0/T00-ficha-levantamiento-cliente.md)). | Ficha completada tras entrevista real, cero credenciales y aprobación de alcance. |
+| **T01** | T00 | `template_ready` | Borrador de acuerdo piloto y tratamiento de datos Ley 81 ([T01-acuerdo-piloto-y-tratamiento-datos-ley81.md](../phase0/T01-acuerdo-piloto-y-tratamiento-datos-ley81.md)). | Responsable confirma por escrito región, subprocesadores, retención, revocación y horario. |
+| **T02** | — | `done` | Corpus sintético ES/EN/PT + caso redactado con edad `unknown` (`10_redacted_osint_suspicion_unknown_age.eml`) y expected outcomes `v1.0.0` ([manifest.json](../../tests/fixtures/mime/manifest.json), [test_phase0_corpus_outcomes.py](../../tests/unit/test_phase0_corpus_outcomes.py)). | Fixtures sin PII/secretos verificados y expected outcomes versionados pasando offline. |
+| **T03** | T00, T01 | `ready_for_g0_approval` | ADRs (`ADR-0001`–`ADR-0005`), matriz `S01–S14` y STRIDE fase 1 con límites post-delivery, solo lectura, sin IA y sin MX. | ADRs revisados junto con T00/T01 y autorización formal de G0. |
+| **G0** | T00–T03 | `pending_client_signoff` | **Gate 0:** Checklist consolidado de autorización ([G0-gate-checklist.md](../phase0/G0-gate-checklist.md)) antes de conectar cuentas reales. | Firma/confirmación escrita previa a **Fase 2** o **Fase 3**. |
+
+## Referencia de fases posteriores fuera de alcance actual (no implementar sin gate)
 - **Fase 2 (`T20–T23`, `G2`):** Conector M365 (Entra app + certificado + Exchange Application RBAC scoped `Mail.Read`), delta sync, hardening Proxmox y piloto 14 días.
 - **Fase 3 (`T30–T34`, `G3`):** Validación política Google API / `gmail.readonly`, conector Workspace, plantilla VPS dedicada y pilotos.
 - **Fase 4 (`T40–T44`, `G4`):** API completa de incidentes/revisión/políticas, dashboard React mínimo (solo VPN), reportes, backups cifrados + restore drill, offboarding.

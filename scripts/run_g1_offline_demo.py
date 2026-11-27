@@ -194,7 +194,7 @@ def _load_demo_corpus(now: datetime) -> tuple[list[_SyntheticDemoCase], bytes]:
     )
     cases.append(
         _SyntheticDemoCase(
-            fixture_id="10_synthetic_eicar_attachment.eml",
+            fixture_id="11_synthetic_eicar_attachment.eml",
             category="confirmed_malware_eicar_memory",
             raw_mime=eicar_mime,
             sender_is_new=True,
@@ -214,7 +214,7 @@ def _load_demo_corpus(now: datetime) -> tuple[list[_SyntheticDemoCase], bytes]:
     )
     cases.append(
         _SyntheticDemoCase(
-            fixture_id="11_synthetic_encrypted_zip.eml",
+            fixture_id="12_synthetic_encrypted_zip.eml",
             category="unanalyzable_encrypted_archive",
             raw_mime=encrypted_mime,
             sender_is_new=False,

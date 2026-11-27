@@ -1,60 +1,271 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
+  "expected_outcomes_version": "1.0.0",
   "note": "100% synthetic MIME corpus using RFC 2606 reserved domains (.example, .test, .invalid, example.com/org/net). Zero PII.",
   "fixtures": [
     {
       "file": "01_legit_es_consulta.eml",
       "category": "legitimate_es",
       "expected_parse_status": "ok",
-      "expected_anomalies": []
+      "expected_anomalies": [],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": false,
+          "rdap_status": "ok",
+          "rdap_age_days": 1200,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "low",
+        "expected_classification_label": "low_risk_observed",
+        "expected_min_score": 0,
+        "expected_max_score": 0,
+        "expected_matched_rules": [],
+        "expected_unknown_rules": [
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "02_legit_en_new_known_domain.eml",
       "category": "legitimate_en",
       "expected_parse_status": "ok",
-      "expected_anomalies": []
+      "expected_anomalies": [],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": false,
+          "rdap_status": "ok",
+          "rdap_age_days": 4,
+          "allowlist_domain": "new-boutique-counsel.example",
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "low",
+        "expected_classification_label": "low_risk_observed",
+        "expected_min_score": 0,
+        "expected_max_score": 0,
+        "expected_matched_rules": ["R01_RECENT_DOMAIN"],
+        "expected_unknown_rules": [
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "03_legit_pt_contract_review.eml",
       "category": "legitimate_pt",
       "expected_parse_status": "ok",
-      "expected_anomalies": []
+      "expected_anomalies": [],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": false,
+          "rdap_status": "ok",
+          "rdap_age_days": 800,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "low",
+        "expected_classification_label": "low_risk_observed",
+        "expected_min_score": 0,
+        "expected_max_score": 0,
+        "expected_matched_rules": [],
+        "expected_unknown_rules": [
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "04_suspect_lawyer_pattern.eml",
       "category": "suspect_identity_reply_to_mismatch",
       "expected_parse_status": "ok",
-      "expected_anomalies": ["reply_to_domain_mismatch"]
+      "expected_anomalies": ["reply_to_domain_mismatch"],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": true,
+          "rdap_status": "ok",
+          "rdap_age_days": 3,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "high",
+        "expected_classification_label": "suspicion",
+        "expected_min_score": 75,
+        "expected_max_score": 75,
+        "expected_matched_rules": [
+          "R01_RECENT_DOMAIN",
+          "R02_NEW_SENDER",
+          "R04_IDENTITY_MISMATCH",
+          "R07_FINANCIAL_SOCIAL_ENG"
+        ],
+        "expected_unknown_rules": [
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "05_adversarial_html_xss_tracking.eml",
       "category": "adversarial_html_xss_and_tracking",
       "expected_parse_status": "ok",
-      "expected_anomalies": ["remote_html_resources_blocked", "dangerous_html_elements_stripped"]
+      "expected_anomalies": ["remote_html_resources_blocked", "dangerous_html_elements_stripped"],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": true,
+          "rdap_status": "unknown",
+          "rdap_age_days": null,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "low",
+        "expected_classification_label": "suspicion",
+        "expected_min_score": 10,
+        "expected_max_score": 10,
+        "expected_matched_rules": ["R02_NEW_SENDER"],
+        "expected_unknown_rules": [
+          "R01_RECENT_DOMAIN",
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "06_unicode_homograph_idna.eml",
       "category": "unicode_homograph_idna",
       "expected_parse_status": "ok",
-      "expected_anomalies": ["mixed_script_domain_detected"]
+      "expected_anomalies": ["mixed_script_domain_detected"],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": true,
+          "rdap_status": "unknown",
+          "rdap_age_days": null,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "medium",
+        "expected_classification_label": "suspicion",
+        "expected_min_score": 30,
+        "expected_max_score": 30,
+        "expected_matched_rules": ["R02_NEW_SENDER", "R03_LOOKALIKE_DOMAIN"],
+        "expected_unknown_rules": [
+          "R01_RECENT_DOMAIN",
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "07_duplicate_headers_spoofed_auth.eml",
       "category": "duplicate_headers_and_forged_auth",
       "expected_parse_status": "ok",
-      "expected_anomalies": ["duplicate_from_header", "untrusted_auth_results_present", "forwarding_headers_present"]
+      "expected_anomalies": ["duplicate_from_header", "untrusted_auth_results_present", "forwarding_headers_present"],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": true,
+          "rdap_status": "unknown",
+          "rdap_age_days": null,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "low",
+        "expected_classification_label": "suspicion",
+        "expected_min_score": 25,
+        "expected_max_score": 25,
+        "expected_matched_rules": ["R02_NEW_SENDER", "R04_IDENTITY_MISMATCH"],
+        "expected_unknown_rules": [
+          "R01_RECENT_DOMAIN",
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "08_malformed_truncated_mime.eml",
       "category": "malformed_mime",
       "expected_parse_status": "ok",
-      "expected_anomalies": ["mime_defect_detected", "unknown_or_invalid_charset"]
+      "expected_anomalies": ["mime_defect_detected", "unknown_or_invalid_charset"],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": true,
+          "rdap_status": "unknown",
+          "rdap_age_days": null,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "low",
+        "expected_classification_label": "suspicion",
+        "expected_min_score": 10,
+        "expected_max_score": 10,
+        "expected_matched_rules": ["R02_NEW_SENDER"],
+        "expected_unknown_rules": [
+          "R01_RECENT_DOMAIN",
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     },
     {
       "file": "09_benign_attachment_hash.eml",
       "category": "attachment_metadata_only",
       "expected_parse_status": "ok",
-      "expected_anomalies": []
+      "expected_anomalies": [],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": false,
+          "rdap_status": "ok",
+          "rdap_age_days": 900,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "low",
+        "expected_classification_label": "low_risk_observed",
+        "expected_min_score": 0,
+        "expected_max_score": 0,
+        "expected_matched_rules": [],
+        "expected_unknown_rules": [
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
+    },
+    {
+      "file": "10_redacted_osint_suspicion_unknown_age.eml",
+      "category": "redacted_osint_unknown_domain_age",
+      "expected_parse_status": "ok",
+      "expected_anomalies": ["reply_to_domain_mismatch"],
+      "expected_outcome": {
+        "scenario": {
+          "sender_is_new": true,
+          "rdap_status": "unknown",
+          "rdap_age_days": null,
+          "allowlist_domain": null,
+          "protected_domains": ["despacho-prueba.example"]
+        },
+        "expected_risk_level": "medium",
+        "expected_classification_label": "suspicion",
+        "expected_min_score": 45,
+        "expected_max_score": 45,
+        "expected_matched_rules": [
+          "R02_NEW_SENDER",
+          "R04_IDENTITY_MISMATCH",
+          "R07_FINANCIAL_SOCIAL_ENG"
+        ],
+        "expected_unknown_rules": [
+          "R01_RECENT_DOMAIN",
+          "R05_VERIFIED_ADDRESS_MISMATCH",
+          "R06_VERIFIED_PHONE_MISMATCH",
+          "R08_TRUSTED_AUTH_FAILURE"
+        ]
+      }
     }
   ]
 }

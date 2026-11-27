@@ -1,0 +1,60 @@
+{
+  "schema_version": "1.0",
+  "note": "100% synthetic MIME corpus using RFC 2606 reserved domains (.example, .test, .invalid, example.com/org/net). Zero PII.",
+  "fixtures": [
+    {
+      "file": "01_legit_es_consulta.eml",
+      "category": "legitimate_es",
+      "expected_parse_status": "ok",
+      "expected_anomalies": []
+    },
+    {
+      "file": "02_legit_en_new_known_domain.eml",
+      "category": "legitimate_en",
+      "expected_parse_status": "ok",
+      "expected_anomalies": []
+    },
+    {
+      "file": "03_legit_pt_contract_review.eml",
+      "category": "legitimate_pt",
+      "expected_parse_status": "ok",
+      "expected_anomalies": []
+    },
+    {
+      "file": "04_suspect_lawyer_pattern.eml",
+      "category": "suspect_identity_reply_to_mismatch",
+      "expected_parse_status": "ok",
+      "expected_anomalies": ["reply_to_domain_mismatch"]
+    },
+    {
+      "file": "05_adversarial_html_xss_tracking.eml",
+      "category": "adversarial_html_xss_and_tracking",
+      "expected_parse_status": "ok",
+      "expected_anomalies": ["remote_html_resources_blocked", "dangerous_html_elements_stripped"]
+    },
+    {
+      "file": "06_unicode_homograph_idna.eml",
+      "category": "unicode_homograph_idna",
+      "expected_parse_status": "ok",
+      "expected_anomalies": ["mixed_script_domain_detected"]
+    },
+    {
+      "file": "07_duplicate_headers_spoofed_auth.eml",
+      "category": "duplicate_headers_and_forged_auth",
+      "expected_parse_status": "ok",
+      "expected_anomalies": ["duplicate_from_header", "untrusted_auth_results_present", "forwarding_headers_present"]
+    },
+    {
+      "file": "08_malformed_truncated_mime.eml",
+      "category": "malformed_mime",
+      "expected_parse_status": "ok",
+      "expected_anomalies": ["mime_defect_detected", "unknown_or_invalid_charset"]
+    },
+    {
+      "file": "09_benign_attachment_hash.eml",
+      "category": "attachment_metadata_only",
+      "expected_parse_status": "ok",
+      "expected_anomalies": []
+    }
+  ]
+}

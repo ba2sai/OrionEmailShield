@@ -1,0 +1,20 @@
+From: "Socio Remitente" <socio@aliado-seguro.example>
+To: "Equipo" <recepcion@despacho-prueba.example>
+Subject: Minuta adjunta de prueba
+Date: Fri, 27 Nov 2026 11:15:00 -0500
+Message-ID: <msg-09-attach@aliado-seguro.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="ORION_BOUNDARY_09"
+
+--ORION_BOUNDARY_09
+Content-Type: text/plain; charset="utf-8"
+
+Adjunto documento sintetico de prueba.
+
+--ORION_BOUNDARY_09
+Content-Type: application/pdf; name="minuta_sintetica.pdf"
+Content-Disposition: attachment; filename="minuta_sintetica.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKMSAwIG9iago8PAo+PgplbmRvYmoKdHJhaWxlcgo8PAo+PgpzdGFydHhyZWYKMTEKJSVFT0YK
+--ORION_BOUNDARY_09--

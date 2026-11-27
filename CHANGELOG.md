@@ -1,0 +1,11 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- **T10:** Private repository scaffold, governance (`AGENTS.md`, `SECURITY.md`, `LICENSE`, `.gitignore`, `.gitattributes`), `.env.example` placeholders, `ADR-0001`, initial STRIDE threat model, S01–S14 security control matrix, Phase 1 backlog, local runbook, hardened Docker Compose foundation (`postgres` + `redis` pinned by digest), GitHub Actions CI pipeline, and minimal FastAPI `/v1/health` stub.
+- **T11:** Read-only `ProviderConnector` interface and models, privacy log redaction and verified ephemeral raw deletion utilities, normalized provider-neutral `NormalizedEmailDTO`, offline IDNA/PSL domain normalizer, offline HTML sanitizer, in-memory ZIP/zip-bomb guard, bounded `BoundedMimeParser`, synthetic RFC 2606 MIME fixtures without PII, and unit/security test suites.

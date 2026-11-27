@@ -1,0 +1,13 @@
+From: "Remitente Real" <externo@origen-uno.example>
+From: "Socio Interno" <socio@despacho-prueba.example>
+To: "Asistente" <asistente@despacho-prueba.example>
+Subject: Fwd: Aprobacion de desembolso
+Date: Fri, 27 Nov 2026 10:45:00 -0500
+Message-ID: <msg-07-dup@origen-uno.example>
+Authentication-Results: fake-mx.origen-uno.example; spf=pass; dkim=pass; dmarc=pass
+X-Forwarded-For: relay.intermedio.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+
+---------- Forwarded message ---------
+Favor confirmar si procede el pago programado.

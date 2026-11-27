@@ -14,7 +14,7 @@
 | **T14** | T11, T12 | `done` | Rspamd (modo scanner `/checkv2`) y ClamAV (`clamd` `INSTREAM`) aislados en red interna Docker (`profiles: scanners`), límites de recursos, verificación de frescura de firmas y manejo fail-closed de cifrados/límites/EICAR. | EICAR detectado en memoria (sin archivo literal en repo), archivos cifrados/error marcados no analizables, símbolos SMTP separados de contenido, cero puertos públicos ni `docker.sock`. |
 | **T15** | T11, T13, T14 | `done` | Motor de reglas explicables y scoring `0–100` versionado (`packages/rules`), deduplicación de señales correlacionadas, soporte `unknown` (0 pts), allowlist con expiración (sin anular malware) y umbrales iniciales (`<30`, `30–59`, `60–79`, `>=80`). | Regla emite `rule_id`, `version`, observación redactada, fuente, timestamp, `confidence`, estado y peso; fixtures legítimos ES/EN/PT sin alertas críticas injustificadas; sospecha != fraude confirmado. |
 | **T16** | T10–T15 | `done` | Revisión integral `S01–S14`, ampliación de threat model y pruebas negativas de SSRF, XSS, IDOR, secretos, logs, permisos, red aislada y retención/borrado. | Cero hallazgos críticos o altos sin mitigar; excepciones documentadas y aprobadas. |
-| **G1** | T16 | `pending` | **Gate 1:** Demo offline completa, reporte de pruebas/cobertura/latencia p95 y revisión de seguridad. | Aprobación explícita antes de iniciar Fase 2 o tocar cuentas reales. |
+| **G1** | T16 | `done` | **Gate 1:** Demo offline completa (`scripts/run_g1_offline_demo.py`), reporte de pruebas/cobertura/latencia p95 ([gate-G1-report.md](gate-G1-report.md)) y revisión de seguridad. | Aprobación explícita antes de iniciar Fase 2 o tocar cuentas reales. |
 
 ## Referencia de fases fuera de alcance actual (no implementar sin gate)
 

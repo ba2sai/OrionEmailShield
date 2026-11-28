@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         certificate_path=cert_path,
         private_key_path=key_path,
         authorized_mailboxes=(auth_mbx,),
+        max_pages_per_sync=1,
     )
     connector = GraphMailConnector(cfg)
 

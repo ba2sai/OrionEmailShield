@@ -136,13 +136,24 @@ class GraphMailConnector(ProviderConnector):
             )
         return url.strip()
 
-    def _build_delta_start_url(self, mailbox_id: str, folder_id: str) -> str:
+    def _build_delta_start_url(
+        self,
+        mailbox_id: str,
+        folder_id: str,
+        *,
+        cutoff_utc: datetime | None = None,
+    ) -> str:
         uid = quote(mailbox_id.strip(), safe="")
         fid = quote(folder_id.strip(), safe="")
-        return (
+        base = (
             f"https://{self.config.graph_host}/v1.0/users/{uid}/mailFolders/{fid}/messages/delta"
-            "?$select=id,receivedDateTime,isDraft,internetMessageId,size"
+            "?$select=id,receivedDateTime,isDraft,internetMessageId"
         )
+        if cutoff_utc is not None:
+            cutoff_iso = cutoff_utc.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            filter_expr = quote(f"receivedDateTime ge {cutoff_iso}", safe="")
+            return f"{base}&$filter={filter_expr}"
+        return base
 
     def _request_json(
         self,
@@ -383,7 +394,11 @@ class GraphMailConnector(ProviderConnector):
             if cutoff_utc.tzinfo is None
             else cutoff_utc.astimezone(UTC)
         )
-        start_url = self._build_delta_start_url(configured.mailbox_id, folder_id)
+        start_url = self._build_delta_start_url(
+            configured.mailbox_id,
+            folder_id,
+            cutoff_utc=norm_cutoff,
+        )
         return self._execute_delta_loop(
             mailbox=configured,
             folder_id=folder_id,

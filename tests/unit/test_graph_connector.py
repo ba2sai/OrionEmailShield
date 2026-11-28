@@ -7,6 +7,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -166,6 +167,11 @@ def test_graph_delta_sync_pagination_cutoff_and_bounded_fetch() -> None:
         if "/mailFolders/Inbox?" in url_str and "totalItemCount" in url_str:
             return httpx.Response(200, json={"id": "Inbox", "totalItemCount": 42})
         assert 'IdType="ImmutableId"' in request.headers.get("Prefer", "")
+        if "/messages/delta?" in url_str and "skiptoken" not in url_str:
+            decoded_url = unquote(url_str)
+            assert "size" not in decoded_url
+            assert "id,receivedDateTime,isDraft,internetMessageId" in decoded_url
+            assert "receivedDateTime ge 2026-11-27T12:00:00Z" in decoded_url
         if "skiptoken=page-2" in url_str:
             return httpx.Response(
                 200,

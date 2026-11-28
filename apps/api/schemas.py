@@ -40,6 +40,26 @@ class SessionInfoResponse(BaseModel):
     csrf_token: str
     read_only_mode: bool
     ai_enabled: bool
+    ai_deployment_mode: str | None = None
+    ai_model: str | None = None
+
+
+class AiMetricsSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    calls_total: int
+    calls_ok: int
+    calls_error: int
+    calls_cascade: int
+    calls_on_demand: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    avg_latency_ms: float
+    p95_latency_ms: int
+    verdict_counts: dict[str, int]
+    last_model: str | None = None
+    last_deployment_mode: str | None = None
 
 
 class MailboxStatusItem(BaseModel):
@@ -83,6 +103,7 @@ class OverviewResponse(BaseModel):
     false_positive_rate: float | None
     mailboxes: list[MailboxStatusItem]
     recent_health_events: list[dict[str, Any]]
+    ai_metrics: AiMetricsSummary | None = None
 
 
 class IncidentListItem(BaseModel):

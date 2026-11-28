@@ -5,6 +5,24 @@ export interface SessionInfo {
   csrf_token: string;
   read_only_mode: boolean;
   ai_enabled: boolean;
+  ai_deployment_mode?: string | null;
+  ai_model?: string | null;
+}
+
+export interface AiMetricsSummary {
+  calls_total: number;
+  calls_ok: number;
+  calls_error: number;
+  calls_cascade: number;
+  calls_on_demand: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  avg_latency_ms: number;
+  p95_latency_ms: number;
+  verdict_counts: Record<string, number>;
+  last_model?: string | null;
+  last_deployment_mode?: string | null;
 }
 
 export interface MailboxStatus {
@@ -53,6 +71,7 @@ export interface OverviewData {
   false_positive_rate: number | null;
   mailboxes: MailboxStatus[];
   recent_health_events: HealthEvent[];
+  ai_metrics?: AiMetricsSummary | null;
 }
 
 export interface IncidentListItem {
@@ -252,6 +271,12 @@ export class ApiClient {
     return this.request<ReviewItem>(`/v1/incidents/${encodeURIComponent(id)}/reviews`, {
       method: "POST",
       body: JSON.stringify({ decision, notes }),
+    });
+  }
+
+  analyzeIncidentWithAi(id: string): Promise<IncidentDetail> {
+    return this.request<IncidentDetail>(`/v1/incidents/${encodeURIComponent(id)}/ai-analyze`, {
+      method: "POST",
     });
   }
 

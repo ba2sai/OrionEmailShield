@@ -13,10 +13,12 @@ from sqlalchemy import and_, delete, desc, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from packages.analyzers.ai.models import AiAssessmentResult
 from packages.connectors.base.models import RawMessageRef, SyncCursor
 from packages.normalization.dto import NormalizedEmailDTO
 from packages.privacy.redaction import redact_mapping, redact_sensitive_text
 from packages.rules.models import RuleFinding
+from packages.rules.policy import classify_score
 from packages.storage.base import utc_now
 from packages.storage.models import (
     AllowlistRecord,
@@ -1324,6 +1326,245 @@ class StorageRepository:
         )
         self.session.flush()
         return rec
+
+    def count_ai_calls_since(self, since_utc: datetime) -> int:
+        """Count tenant-scoped AI invocations since `since_utc` for daily cap checks."""
+        start = (
+            since_utc.replace(tzinfo=UTC)
+            if since_utc.tzinfo is None
+            else since_utc.astimezone(UTC)
+        )
+        rows = list(
+            self.session.scalars(
+                select(HealthEventRecord).where(
+                    HealthEventRecord.tenant_id == self.tenant_id,
+                    HealthEventRecord.component == "ai_analyzer",
+                    HealthEventRecord.recorded_at_utc >= start,
+                )
+            )
+        )
+        return sum(1 for row in rows if bool((row.metrics_json or {}).get("invoked", False)))
+
+    def get_ai_metrics_summary(
+        self,
+        *,
+        since_utc: datetime,
+        until_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Aggregate AI telemetry metrics (tokens, latency, verdicts) for GPU sizing."""
+        start = (
+            since_utc.replace(tzinfo=UTC)
+            if since_utc.tzinfo is None
+            else since_utc.astimezone(UTC)
+        )
+        end = until_utc or utc_now()
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=UTC)
+
+        rows = list(
+            self.session.scalars(
+                select(HealthEventRecord)
+                .where(
+                    HealthEventRecord.tenant_id == self.tenant_id,
+                    HealthEventRecord.component == "ai_analyzer",
+                    HealthEventRecord.recorded_at_utc >= start,
+                    HealthEventRecord.recorded_at_utc <= end,
+                )
+                .order_by(desc(HealthEventRecord.recorded_at_utc))
+            )
+        )
+
+        calls_total = 0
+        calls_ok = 0
+        calls_error = 0
+        calls_cascade = 0
+        calls_on_demand = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
+        latencies: list[int] = []
+        verdict_counts: Counter[str] = Counter()
+        last_model: str | None = None
+        last_deployment_mode: str | None = None
+
+        for row in rows:
+            metrics = row.metrics_json or {}
+            if not bool(metrics.get("invoked", False)):
+                continue
+            calls_total += 1
+            if str(metrics.get("status") or "") == "ok":
+                calls_ok += 1
+            else:
+                calls_error += 1
+            trigger_mode = str(metrics.get("trigger_mode") or "")
+            if trigger_mode == "cascade":
+                calls_cascade += 1
+            elif trigger_mode == "on_demand":
+                calls_on_demand += 1
+            p_tok = metrics.get("prompt_tok_count", metrics.get("prompt_tokens"))
+            c_tok = metrics.get("completion_tok_count", metrics.get("completion_tokens"))
+            t_tok = metrics.get("total_tok_count", metrics.get("total_tokens"))
+            if isinstance(p_tok, int) and not isinstance(p_tok, bool):
+                prompt_tokens += p_tok
+            if isinstance(c_tok, int) and not isinstance(c_tok, bool):
+                completion_tokens += c_tok
+            if isinstance(t_tok, int) and not isinstance(t_tok, bool):
+                total_tokens += t_tok
+            lat = metrics.get("latency_ms")
+            if isinstance(lat, int) and not isinstance(lat, bool) and lat > 0:
+                latencies.append(lat)
+            verdict = metrics.get("verdict")
+            if isinstance(verdict, str) and verdict:
+                verdict_counts[verdict] += 1
+            if last_model is None and isinstance(metrics.get("model"), str):
+                last_model = str(metrics["model"])
+            if last_deployment_mode is None and isinstance(metrics.get("deployment_mode"), str):
+                last_deployment_mode = str(metrics["deployment_mode"])
+
+        avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else 0.0
+        p95_latency = 0
+        if latencies:
+            sorted_lat = sorted(latencies)
+            p95_idx = min(len(sorted_lat) - 1, max(0, int(0.95 * (len(sorted_lat) - 1))))
+            p95_latency = sorted_lat[p95_idx]
+
+        return {
+            "calls_total": calls_total,
+            "calls_ok": calls_ok,
+            "calls_error": calls_error,
+            "calls_cascade": calls_cascade,
+            "calls_on_demand": calls_on_demand,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "avg_latency_ms": avg_latency,
+            "p95_latency_ms": p95_latency,
+            "verdict_counts": dict(verdict_counts),
+            "last_model": last_model,
+            "last_deployment_mode": last_deployment_mode,
+        }
+
+    def record_on_demand_ai_assessment(
+        self,
+        *,
+        incident_id: uuid.UUID,
+        actor: str,
+        ai_finding: RuleFinding,
+        ai_result: AiAssessmentResult,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        """Persist on-demand AI finding & non-downgrading score update, returning detail."""
+        incident = self.get_incident(incident_id)
+        if incident is None:
+            other = self.session.get(IncidentRecord, incident_id)
+            if other is not None:
+                raise TenantIsolationError("Cross-tenant incident AI assessment denied.")
+            raise ValueError("Incident not found for tenant.")
+
+        sev_order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+        prev_ai = list(
+            self.session.scalars(
+                select(FindingRecord).where(
+                    FindingRecord.tenant_id == self.tenant_id,
+                    FindingRecord.analysis_id == incident.analysis_id,
+                    FindingRecord.rule_id == ai_finding.rule_id,
+                )
+            )
+        )
+        if prev_ai:
+            stored_base = (prev_ai[0].evidence_redacted_json or {}).get(
+                "baseline_deterministic_score"
+            )
+            if isinstance(stored_base, int):
+                baseline_score = max(0, min(100, stored_base))
+            else:
+                baseline_score = max(0, incident.score - prev_ai[0].weight)
+            self.session.execute(
+                delete(FindingRecord).where(
+                    FindingRecord.tenant_id == self.tenant_id,
+                    FindingRecord.analysis_id == incident.analysis_id,
+                    FindingRecord.rule_id == ai_finding.rule_id,
+                )
+            )
+        else:
+            baseline_score = incident.score
+
+        evidence = dict(ai_finding.evidence_redacted)
+        evidence["baseline_deterministic_score"] = baseline_score
+
+        new_finding = FindingRecord(
+            tenant_id=self.tenant_id,
+            analysis_id=incident.analysis_id,
+            rule_id=ai_finding.rule_id,
+            rule_version_str=ai_finding.rule_version,
+            state=ai_finding.state,
+            weight=ai_finding.weight,
+            confidence=ai_finding.confidence,
+            source=ai_finding.source,
+            observation_redacted=redact_sensitive_text(ai_finding.observation_redacted)[:512],
+            evidence_redacted_json=redact_mapping(evidence),
+            observed_at_utc=ai_finding.observed_at_utc,
+        )
+        self.session.add(new_finding)
+
+        if ai_result.status == "ok":
+            new_score = max(baseline_score, min(100, baseline_score + ai_result.additive_weight))
+            incident.score = new_score
+            candidate_sev = classify_score(new_score)
+            cur_rank = sev_order.get(incident.severity, 0)
+            if (
+                incident.classification_label not in {"confirmed_malware", "unanalyzable"}
+                and sev_order.get(candidate_sev, 0) > cur_rank
+            ):
+                incident.severity = candidate_sev
+            incident.updated_at_utc = utc_now()
+
+        verdict_val = ai_result.output.verdict if ai_result.output is not None else None
+        self.record_health_event(
+            component="ai_analyzer",
+            status="ok" if ai_result.status == "ok" else "degraded",
+            detail=(
+                f"AI on-demand {ai_result.status}: verdict={verdict_val or 'none'} "
+                f"delta=+{ai_result.additive_weight}"
+            ),
+            metrics={
+                "invoked": True,
+                "status": ai_result.status,
+                "trigger_mode": ai_result.trigger_mode,
+                "trigger_reason": ai_result.trigger_reason,
+                "deployment_mode": ai_result.deployment_mode,
+                "model": ai_result.model,
+                "verdict": verdict_val,
+                "additive_weight": ai_result.additive_weight,
+                "prompt_tok_count": ai_result.prompt_tokens,
+                "completion_tok_count": ai_result.completion_tokens,
+                "total_tok_count": ai_result.total_tokens,
+                "latency_ms": ai_result.latency_ms,
+            },
+        )
+        self.record_audit_event(
+            actor=actor,
+            action="ai_on_demand_analyzed",
+            object_type="incident",
+            object_id=str(incident.id),
+            reason=(
+                f"On-demand AI {ai_result.status}: verdict={verdict_val or 'none'} "
+                f"delta=+{ai_result.additive_weight}"
+            ),
+            outcome=ai_result.status,
+            correlation_id=correlation_id,
+            metadata={
+                "model": ai_result.model,
+                "verdict": verdict_val,
+                "total_tok_count": ai_result.total_tokens,
+            },
+        )
+        self.session.flush()
+        detail = self.get_incident_detail(incident.id)
+        if detail is None:
+            raise RuntimeError("Incident disappeared after AI assessment update.")
+        return detail
 
     def list_audit_events(self, *, limit: int = 100) -> list[AuditEventRecord]:
         """List recent tenant-scoped redacted audit events."""

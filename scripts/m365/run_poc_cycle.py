@@ -12,6 +12,7 @@ from apps.worker.poc_runner import M365PocRunner
 from apps.worker.processor import MessageJobWorker
 from apps.worker.queue import InMemoryJobQueue, JobQueue, RedisJobQueue
 from apps.worker.retry import BackoffPolicy
+from packages.analyzers.ai import AiTriageService, load_ai_config_from_env
 from packages.analyzers.rdap_dns import (
     DnspythonDnsProvider,
     DomainIntelCache,
@@ -204,6 +205,11 @@ def main(argv: list[str] | None = None) -> int:
         backoff = BackoffPolicy(
             max_attempts=int(os.environ.get("ORION_WORKER_MAX_ATTEMPTS", "5")),
         )
+        ai_cfg = load_ai_config_from_env(
+            confidential_domains=confidential_domains,
+            protected_domains=frozenset(protected_domains),
+        )
+        ai_service = AiTriageService(ai_cfg) if ai_cfg.enabled else None
         worker = MessageJobWorker(
             session_factory=session_factory,
             tenant_id=tenant_id,
@@ -214,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
             rspamd_scanner=rspamd_scanner,
             clamav_scanner=clamav_scanner,
             rule_engine=RuleEngine(),
+            ai_service=ai_service,
             protected_domains=protected_domains,
         )
 

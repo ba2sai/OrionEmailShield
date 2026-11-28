@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from apps.worker.queue import JobQueue
 from apps.worker.retry import BackoffPolicy, compute_retry_delay
+from packages.analyzers.ai import AiTriageService
 from packages.analyzers.rdap_dns import DomainIntelService
 from packages.analyzers.scanners import ClamAvScanner, RspamdScanner
 from packages.connectors.base.errors import (
@@ -33,8 +34,17 @@ from packages.normalization.dto import NormalizedEmailDTO
 from packages.normalization.mime_parser import BoundedMimeParser
 from packages.privacy.redaction import redact_sensitive_text
 from packages.rules import AllowlistEntry, RuleEngine, RuleEvaluationContext
+from packages.rules.policy import classify_score
+from packages.storage.base import utc_now
 from packages.storage.models import NotificationOutboxRecord
 from packages.storage.repository import StorageRepository
+
+_RISK_ORDER: dict[str, int] = {
+    "low": 0,
+    "medium": 1,
+    "high": 2,
+    "critical": 3,
+}
 
 
 class ReconciliationReport(BaseModel):
@@ -89,6 +99,7 @@ class MessageJobWorker:
         rspamd_scanner: RspamdScanner | None = None,
         clamav_scanner: ClamAvScanner | None = None,
         rule_engine: RuleEngine | None = None,
+        ai_service: AiTriageService | None = None,
         protected_domains: tuple[str, ...] = (),
     ) -> None:
         self.session_factory = session_factory
@@ -101,6 +112,7 @@ class MessageJobWorker:
         self.rspamd_scanner = rspamd_scanner
         self.clamav_scanner = clamav_scanner
         self.rule_engine = rule_engine
+        self.ai_service = ai_service
         self.protected_domains = protected_domains
 
     def ingest_sync_batch(
@@ -377,46 +389,128 @@ class MessageJobWorker:
                             allowlist_entries=allow_entries,
                         )
                     )
-                    if risk.classification_label == "confirmed_malware":
+                    persisted_findings = list(risk.findings)
+                    final_score = risk.score
+                    effective_risk_level = risk.risk_level
+                    effective_label = risk.classification_label
+                    ai_summary_redacted: str | None = None
+
+                    if self.ai_service is not None and self.ai_service.config.enabled:
+                        daily_calls = repo.count_ai_calls_since(utc_now() - timedelta(hours=24))
+                        ai_result = self.ai_service.evaluate_dto_cascade(
+                            dto=dto,
+                            risk=risk,
+                            daily_calls_used=daily_calls,
+                        )
+                        if ai_result.status not in {"skipped_disabled", "skipped_not_eligible"}:
+                            verdict_val = (
+                                ai_result.output.verdict if ai_result.output is not None else None
+                            )
+                            repo.record_health_event(
+                                component="ai_analyzer",
+                                status=(
+                                    "ok"
+                                    if ai_result.status in {"ok", "skipped_daily_cap"}
+                                    else "degraded"
+                                ),
+                                detail=(
+                                    f"AI cascade {ai_result.status}: verdict="
+                                    f"{verdict_val or 'none'} delta=+{ai_result.additive_weight}"
+                                ),
+                                metrics={
+                                    "invoked": ai_result.status != "skipped_daily_cap",
+                                    "status": ai_result.status,
+                                    "trigger_mode": ai_result.trigger_mode,
+                                    "trigger_reason": ai_result.trigger_reason,
+                                    "deployment_mode": ai_result.deployment_mode,
+                                    "model": ai_result.model,
+                                    "verdict": verdict_val,
+                                    "additive_weight": ai_result.additive_weight,
+                                    "prompt_tok_count": ai_result.prompt_tokens,
+                                    "completion_tok_count": ai_result.completion_tokens,
+                                    "total_tok_count": ai_result.total_tokens,
+                                    "latency_ms": ai_result.latency_ms,
+                                },
+                            )
+                            repo.record_audit_event(
+                                actor="worker",
+                                action="ai_triage_executed",
+                                object_type="message_ref",
+                                object_id=str(msg_ref.id),
+                                reason=(
+                                    f"{ai_result.trigger_reason} ({ai_result.status}, "
+                                    f"delta=+{ai_result.additive_weight})"
+                                ),
+                                outcome=ai_result.status,
+                                policy_version=risk.policy_version,
+                                correlation_id=correlation_id,
+                                metadata={
+                                    "model": ai_result.model,
+                                    "verdict": verdict_val,
+                                    "total_tok_count": ai_result.total_tokens,
+                                },
+                            )
+                            ai_finding = self.ai_service.build_ai_rule_finding(ai_result)
+                            persisted_findings.append(ai_finding)
+                            if ai_result.status == "ok" and ai_result.output is not None:
+                                final_score = min(100, risk.score + ai_result.additive_weight)
+                                candidate_level = classify_score(final_score)
+                                if _RISK_ORDER[candidate_level] > _RISK_ORDER[effective_risk_level]:
+                                    effective_risk_level = candidate_level
+                                if (
+                                    effective_label == "low_risk_observed"
+                                    and effective_risk_level in {"medium", "high", "critical"}
+                                ):
+                                    effective_label = "suspicion"
+                                ai_summary_redacted = (
+                                    f"{ai_result.output.verdict} (+{ai_result.additive_weight}): "
+                                    f"{ai_result.output.explanation_es}"
+                                )[:220]
+
+                    if effective_label == "confirmed_malware":
                         severity: str | None = "critical"
-                    elif risk.classification_label == "unanalyzable":
-                        severity = "medium" if risk.risk_level == "low" else risk.risk_level
-                    elif risk.risk_level in {"medium", "high", "critical"}:
-                        severity = risk.risk_level
+                    elif effective_label == "unanalyzable":
+                        severity = (
+                            "medium" if effective_risk_level == "low" else effective_risk_level
+                        )
+                    elif effective_risk_level in {"medium", "high", "critical"}:
+                        severity = effective_risk_level
                     else:
                         severity = None
 
                     matched_rules = [
                         finding.rule_id
-                        for finding in risk.findings
+                        for finding in persisted_findings
                         if finding.state == "match" and not finding.suppressed_by_allowlist
                     ]
                     incident_summary = (
-                        f"score={risk.score} label={risk.classification_label} "
+                        f"score={final_score} label={effective_label} "
                         f"rules={','.join(matched_rules) or 'none'}"
                     )
-                    outbox_extra = {
-                        "score": risk.score,
+                    outbox_extra: dict[str, object] = {
+                        "score": final_score,
                         "matched_rules": matched_rules,
                         "mailbox_alias": mailbox_alias,
                         "summary_redacted": incident_summary,
                         "disclaimer": risk.disclaimer,
                     }
+                    if ai_summary_redacted:
+                        outbox_extra["ai_summary_redacted"] = ai_summary_redacted
                     analysis_rec, _ = repo.record_analysis_and_incident_idempotent(
                         message_ref_id=msg_ref.id,
                         dto=dto,
                         policy_version=risk.policy_version,
                         correlation_id=correlation_id,
                         incident_severity=severity,
-                        incident_score=risk.score,
-                        classification_label=risk.classification_label,
+                        incident_score=final_score,
+                        classification_label=effective_label,
                         incident_summary=incident_summary if severity is not None else None,
                         outbox_extra_payload=outbox_extra if severity is not None else None,
                     )
                     if not repo.list_findings_for_analysis(analysis_rec.id):
                         repo.record_findings(
                             analysis_id=analysis_rec.id,
-                            findings=risk.findings,
+                            findings=persisted_findings,
                         )
                     repo.mark_job_succeeded(
                         leased_job,

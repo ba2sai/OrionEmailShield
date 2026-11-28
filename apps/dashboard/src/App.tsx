@@ -106,7 +106,16 @@ export function App() {
 
         <div className="topbar-controls">
           <span className="badge badge-ok">Solo Lectura M365</span>
-          <span className="badge badge-neutral">IA Apagada</span>
+          {session.ai_enabled ? (
+            <span
+              className="badge badge-medium"
+              title={`Modo: ${session.ai_deployment_mode ?? "external_poc_approved"}`}
+            >
+              IA ADVISORY ON ({session.ai_model ?? "deepseek-chat"})
+            </span>
+          ) : (
+            <span className="badge badge-neutral">IA Apagada</span>
+          )}
           <span className="mono" style={{ fontSize: "0.82rem" }}>
             {session.username} ({session.role})
           </span>

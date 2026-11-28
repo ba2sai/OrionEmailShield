@@ -189,10 +189,17 @@ def format_outbox_alert(
         f"Severidad: {sev_upper} | Score: {score_str} | Clasificacion: {classification}",
         f"Reglas / senales: {rules_str}",
         f"Resumen redactado: {summary_safe}",
-        f"Accion sugerida (MVP solo lectura): {recommended}",
-        f"Aviso: {disclaimer}",
-        "Privacidad: no se incluyen cuerpos crudos, adjuntos ni tokens.",
     ]
+    ai_summary_raw = str(payload.get("ai_summary_redacted") or "").strip()
+    if ai_summary_raw:
+        lines.append(f"Analisis IA (advisory): {redact_sensitive_text(ai_summary_raw)[:220]}")
+    lines.extend(
+        [
+            f"Accion sugerida (MVP solo lectura): {recommended}",
+            f"Aviso: {disclaimer}",
+            "Privacidad: no se incluyen cuerpos crudos, adjuntos ni tokens.",
+        ]
+    )
     text_body = redact_sensitive_text("\n".join(lines))
 
     slack_lines = [
@@ -204,9 +211,17 @@ def format_outbox_alert(
         ),
         f"• *Reglas / señales:* `{rules_str}`",
         f"• *Resumen:* {summary_safe}",
-        f"• *Acción sugerida:* {recommended}",
-        f"_{disclaimer}_",
     ]
+    if ai_summary_raw:
+        slack_lines.append(
+            f"• *Análisis IA (advisory):* {redact_sensitive_text(ai_summary_raw)[:220]}"
+        )
+    slack_lines.extend(
+        [
+            f"• *Acción sugerida:* {recommended}",
+            f"_{disclaimer}_",
+        ]
+    )
     slack_text = redact_sensitive_text("\n".join(slack_lines))
 
     return SanitizedAlertMessage(

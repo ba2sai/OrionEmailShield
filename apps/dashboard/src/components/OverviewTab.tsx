@@ -1,4 +1,4 @@
-import { Activity, MailCheck, RefreshCw } from "lucide-react";
+import { Activity, Cpu, MailCheck, RefreshCw } from "lucide-react";
 import type { OverviewData } from "../api/client";
 
 interface OverviewTabProps {
@@ -149,13 +149,12 @@ export function OverviewTab({
                     <td className="mono">{ev.component}</td>
                     <td>
                       <span
-                        className={`badge ${
-                          ev.status === "ok"
+                        className={`badge ${ev.status === "ok"
                             ? "badge-ok"
                             : ev.status === "degraded"
                               ? "badge-degraded"
                               : "badge-critical"
-                        }`}
+                          }`}
                       >
                         {ev.status}
                       </span>
@@ -168,6 +167,67 @@ export function OverviewTab({
           </div>
         </div>
       </div>
+
+      {(data.ai_enabled || (data.ai_metrics?.calls_total ?? 0) > 0) && data.ai_metrics && (
+        <div className="card" style={{ marginBottom: "1.25rem" }}>
+          <h3 className="card-title">
+            <span>
+              <Cpu size={16} /> Inteligencia IA &amp; Dimensionamiento GPU (ADR-0009)
+            </span>
+            <span className={`badge ${data.ai_enabled ? "badge-medium" : "badge-neutral"}`}>
+              {data.ai_metrics.last_deployment_mode ??
+                (data.ai_enabled ? "external_poc_approved" : "disabled")}
+            </span>
+          </h3>
+          <div className="grid-kpis" style={{ marginBottom: "0.75rem" }}>
+            <div className="card">
+              <div className="kpi-label">Llamadas IA (ventana)</div>
+              <div className="kpi-value">{data.ai_metrics.calls_total}</div>
+              <div className="kpi-sub">
+                Cascada: {data.ai_metrics.calls_cascade} | Bajo demanda:{" "}
+                {data.ai_metrics.calls_on_demand} | Err: {data.ai_metrics.calls_error}
+              </div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Consumo de Tokens</div>
+              <div className="kpi-value">{data.ai_metrics.total_tokens.toLocaleString()}</div>
+              <div className="kpi-sub">
+                Prompt: {data.ai_metrics.prompt_tokens.toLocaleString()} | Salida:{" "}
+                {data.ai_metrics.completion_tokens.toLocaleString()}
+              </div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Latencia IA</div>
+              <div className="kpi-value">{data.ai_metrics.avg_latency_ms} ms</div>
+              <div className="kpi-sub">p95: {data.ai_metrics.p95_latency_ms} ms</div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Modelo Activo / Referencia</div>
+              <div className="kpi-value" style={{ fontSize: "1.1rem" }}>
+                <span className="mono">{data.ai_metrics.last_model ?? "deepseek-chat"}</span>
+              </div>
+              <div className="kpi-sub">
+                Veredictos:{" "}
+                {Object.entries(data.ai_metrics.verdict_counts)
+                  .map(([k, v]) => `${k}:${v}`)
+                  .join(", ") || "sin muestras aún"}
+              </div>
+            </div>
+          </div>
+          <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+            Solo señales redactadas y extractos truncados (sin adjuntos ni PII real). Promedio por
+            llamada:{" "}
+            <strong>
+              {data.ai_metrics.calls_total > 0
+                ? Math.round(data.ai_metrics.total_tokens / data.ai_metrics.calls_total)
+                : 0}{" "}
+              tokens/correo
+            </strong>{" "}
+            — insumo directo para dimensionar migración futura a servidor GPU local (
+            <span className="mono">local_gpu</span> con vLLM/Ollama).
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <h3 className="card-title">
@@ -205,9 +265,8 @@ export function OverviewTab({
                   <td className="mono">{mbx.folders.join(", ")}</td>
                   <td>
                     <span
-                      className={`badge ${
-                        mbx.cursor_status === "active" ? "badge-ok" : "badge-degraded"
-                      }`}
+                      className={`badge ${mbx.cursor_status === "active" ? "badge-ok" : "badge-degraded"
+                        }`}
                     >
                       {mbx.cursor_status}
                     </span>
@@ -226,5 +285,7 @@ export function OverviewTab({
         </div>
       </div>
     </div>
+  );
+}
   );
 }

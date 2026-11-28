@@ -31,6 +31,7 @@ from apps.api.auth import (
 )
 from apps.api.config import ApiSettings
 from apps.api.schemas import (
+    AiMetricsSummary,
     AllowlistItemResponse,
     AuditEventItemResponse,
     CreateAllowlistRequest,
@@ -49,7 +50,9 @@ from apps.api.schemas import (
     sanitize_csv_cell,
 )
 from apps.worker.daily_summary import render_daily_summary_markdown
+from packages.analyzers.ai import AiTriageService
 from packages.storage import StorageRepository, create_db_engine, create_session_factory
+from packages.storage.models import IncidentRecord
 
 _DECISION_TO_STATUS: dict[str, str] = {
     "true_positive": "confirmed_tp",
@@ -84,9 +87,13 @@ def create_app(
     settings: ApiSettings | None = None,
     *,
     session_factory: sessionmaker[Session] | None = None,
+    ai_service: AiTriageService | None = None,
 ) -> FastAPI:
     """Create the hardened FastAPI application instance."""
     cfg = settings or ApiSettings()
+    active_ai_service = ai_service or (
+        AiTriageService(cfg.to_ai_config()) if cfg.ai_enabled else None
+    )
     users_by_name = parse_auth_users(cfg.auth_users_json)
     session_mgr = SessionManager(cfg.session_secret, ttl_seconds=cfg.session_ttl_seconds)
     rate_limiter = LoginRateLimiter(
@@ -269,6 +276,8 @@ def create_app(
             csrf_token=payload.csrf,
             read_only_mode=cfg.read_only_mode,
             ai_enabled=cfg.ai_enabled,
+            ai_deployment_mode=cfg.ai_deployment_mode if cfg.ai_enabled else None,
+            ai_model=cfg.ai_model if cfg.ai_enabled else None,
         )
 
     @application.post("/v1/auth/logout", tags=["auth"])
@@ -294,6 +303,8 @@ def create_app(
             csrf_token=session_user.csrf,
             read_only_mode=cfg.read_only_mode,
             ai_enabled=cfg.ai_enabled,
+            ai_deployment_mode=cfg.ai_deployment_mode if cfg.ai_enabled else None,
+            ai_model=cfg.ai_model if cfg.ai_enabled else None,
         )
 
     @application.get("/v1/overview", response_model=OverviewResponse, tags=["visibility"])
@@ -319,6 +330,7 @@ def create_app(
                 for item in repo.list_mailboxes_overview()
             ]
             review_decisions = repo.get_review_decision_counts(since_utc=since)
+            ai_metrics_raw = repo.get_ai_metrics_summary(since_utc=since, until_utc=now)
             db_session.commit()
 
         return OverviewResponse(
@@ -344,6 +356,7 @@ def create_app(
             false_positive_rate=_compute_fp_rate(review_decisions),
             mailboxes=mailboxes,
             recent_health_events=metrics.recent_health_events,
+            ai_metrics=AiMetricsSummary.model_validate(ai_metrics_raw),
         )
 
     @application.get("/v1/incidents", response_model=IncidentListResponse, tags=["incidents"])
@@ -454,6 +467,70 @@ def create_app(
             notes_redacted=rev.notes_redacted,
             created_at_utc=rev.created_at_utc.isoformat(),
         )
+
+    @application.post(
+        "/v1/incidents/{incident_id}/ai-analyze",
+        response_model=IncidentDetailResponse,
+        tags=["incidents"],
+    )
+    async def analyze_incident_with_ai(
+        request: Request,
+        incident_id: uuid.UUID,
+    ) -> IncidentDetailResponse:
+        session_user = _authorize(request, "analyst")
+        _require_csrf(request, session_user)
+        if active_ai_service is None or not cfg.ai_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="AI triage is disabled for this instance.",
+            )
+
+        show_address = role_satisfies(session_user.role, "analyst")
+        factory = _get_factory()
+        with factory() as db_session:
+            repo = StorageRepository(db_session, cfg.tenant_id)
+            detail = repo.get_incident_detail(incident_id)
+            if detail is None:
+                other = db_session.get(IncidentRecord, incident_id)
+                db_session.commit()
+                if other is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Cross-tenant incident access denied.",
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Incident not found.",
+                )
+            daily_calls = repo.count_ai_calls_since(datetime.now(UTC) - timedelta(hours=24))
+            db_session.commit()
+
+        if daily_calls >= cfg.ai_max_calls_per_day:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Daily AI analysis cap reached for this tenant.",
+            )
+
+        ai_result = active_ai_service.evaluate_incident_on_demand(
+            detail,
+            daily_calls_used=daily_calls,
+        )
+        ai_finding = active_ai_service.build_ai_rule_finding(ai_result)
+        correlation_id = str(uuid.uuid4())
+        with factory() as db_session:
+            repo = StorageRepository(db_session, cfg.tenant_id)
+            updated = repo.record_on_demand_ai_assessment(
+                incident_id=incident_id,
+                actor=session_user.sub,
+                ai_finding=ai_finding,
+                ai_result=ai_result,
+                correlation_id=correlation_id,
+            )
+            db_session.commit()
+
+        if not show_address:
+            updated["mailbox_address"] = None
+        return IncidentDetailResponse.model_validate(updated)
 
     @application.get(
         "/v1/allowlists",
@@ -643,6 +720,7 @@ def create_app(
             )
             mailboxes = repo.list_mailboxes_overview()
             review_decisions = repo.get_review_decision_counts(since_utc=since)
+            ai_metrics_raw = repo.get_ai_metrics_summary(since_utc=since, until_utc=now)
             db_session.commit()
 
         fp_rate = _compute_fp_rate(review_decisions)
@@ -658,7 +736,29 @@ def create_app(
             f"- **Decisiones:** `{review_decisions}`\n"
             f"- **Tasa de falsos positivos (FP / (TP+FP)):** `{fp_display}`\n"
         )
-        full_md = f"{base_md}{triage_section}"
+        ai_section = ""
+        if cfg.ai_enabled or ai_metrics_raw["calls_total"] > 0:
+            ai_mode_label = cfg.ai_deployment_mode if cfg.ai_enabled else "disabled"
+            ai_model_label = ai_metrics_raw["last_model"] or cfg.ai_model
+            c_tot = ai_metrics_raw["calls_total"]
+            c_ok = ai_metrics_raw["calls_ok"]
+            c_err = ai_metrics_raw["calls_error"]
+            c_cas = ai_metrics_raw["calls_cascade"]
+            c_od = ai_metrics_raw["calls_on_demand"]
+            t_tot = ai_metrics_raw["total_tokens"]
+            t_p = ai_metrics_raw["prompt_tokens"]
+            t_c = ai_metrics_raw["completion_tokens"]
+            ai_section = (
+                f"\n## Capa IA y Dimensionamiento GPU (ADR-0009)\n"
+                f"- **Estado / Modo:** `{ai_mode_label}` | **Modelo:** `{ai_model_label}`\n"
+                f"- **Llamadas IA:** `{c_tot}` "
+                f"(OK: `{c_ok}`, errores: `{c_err}`, cascada: `{c_cas}`, bajo demanda: `{c_od}`)\n"
+                f"- **Tokens totales:** `{t_tot}` (prompt: `{t_p}`, completion: `{t_c}`)\n"
+                f"- **Latencia media / p95:** `{ai_metrics_raw['avg_latency_ms']} ms` / "
+                f"`{ai_metrics_raw['p95_latency_ms']} ms`\n"
+                f"- **Veredictos IA:** `{ai_metrics_raw['verdict_counts']}`\n"
+            )
+        full_md = f"{base_md}{triage_section}{ai_section}"
 
         if export_format == "markdown":
             return PlainTextResponse(
@@ -725,6 +825,7 @@ def create_app(
                 "top_matched_rules": metrics.top_matched_rules,
                 "pending_outbox_count": metrics.pending_outbox_count,
                 "dlq_outbox_count": metrics.dlq_outbox_count,
+                "ai_metrics": ai_metrics_raw,
                 "mailboxes": [
                     {k: v for k, v in mbx.items() if k != "mailbox_address"}
                     for mbx in mailboxes

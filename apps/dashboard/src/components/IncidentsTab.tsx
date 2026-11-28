@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { RefreshCw } from "lucide-react";
+import { Cpu, RefreshCw } from "lucide-react";
 import {
   api,
   type IncidentDetail,
@@ -33,8 +33,11 @@ export function IncidentsTab({ session, hideAddresses }: IncidentsTabProps) {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
 
   const canReview = session.role === "analyst" || session.role === "admin";
+  const aiFinding = detail?.findings.find((f) => f.rule_id === "R11_AI_BEC_ADVISORY");
+  const aiEvidence = (aiFinding?.evidence_redacted ?? {}) as Record<string, unknown>;
 
   async function loadList() {
     setLoading(true);
@@ -90,6 +93,25 @@ export function IncidentsTab({ session, hideAddresses }: IncidentsTabProps) {
       await Promise.all([loadList(), loadDetail(selectedId)]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al guardar revisión");
+    }
+  }
+
+  async function handleAiAnalyze() {
+    if (!selectedId) return;
+    setAiLoading(true);
+    setFeedback(null);
+    setError(null);
+    try {
+      const updated = await api.analyzeIncidentWithAi(selectedId);
+      setDetail(updated);
+      setFeedback(
+        "Análisis IA (advisory — señales redactadas) completado y registrado en PostgreSQL."
+      );
+      await loadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error ejecutando análisis IA");
+    } finally {
+      setAiLoading(false);
     }
   }
 
@@ -225,6 +247,96 @@ export function IncidentsTab({ session, hideAddresses }: IncidentsTabProps) {
                 <div style={{ marginTop: "0.35rem", color: "var(--text-muted)" }}>
                   {detail.summary_redacted}
                 </div>
+              </div>
+
+              <h4 style={{ margin: "0.75rem 0 0.4rem 0", fontSize: "0.86rem" }}>
+                Análisis IA (Advisory — R11)
+              </h4>
+              <div
+                className="card"
+                style={{
+                  marginBottom: "0.9rem",
+                  padding: "0.75rem",
+                  background: "var(--bg-elevated, var(--bg))",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "0.5rem",
+                    flexWrap: "wrap",
+                    marginBottom: "0.45rem",
+                  }}
+                >
+                  <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                    Solo señales redactadas (nunca rebaja malware ni reglas críticas).
+                  </span>
+                  {session.ai_enabled && canReview && (
+                    <button
+                      className="btn"
+                      type="button"
+                      onClick={() => void handleAiAnalyze()}
+                      disabled={aiLoading}
+                    >
+                      <Cpu size={14} />{" "}
+                      {aiLoading
+                        ? "Analizando..."
+                        : aiFinding
+                          ? "Re-analizar con IA"
+                          : "Analizar con IA"}
+                    </button>
+                  )}
+                </div>
+                {aiFinding ? (
+                  <div style={{ fontSize: "0.82rem" }}>
+                    <div style={{ marginBottom: "0.3rem" }}>
+                      <span
+                        className={`badge ${
+                          aiFinding.state === "match" ? "badge-high" : "badge-neutral"
+                        }`}
+                      >
+                        {String(aiEvidence.verdict ?? aiFinding.state)}
+                      </span>{" "}
+                      <strong>+{aiFinding.weight} pts</strong> |{" "}
+                      <span>
+                        Confianza: {(aiFinding.confidence * 100).toFixed(0)}%
+                      </span>{" "}
+                      |{" "}
+                      <span className="mono">
+                        {String(aiEvidence.model ?? session.ai_model ?? "ai")}
+                      </span>
+                    </div>
+                    {typeof aiEvidence.explanation_es === "string" && (
+                      <div style={{ marginBottom: "0.25rem" }}>
+                        {aiEvidence.explanation_es}
+                      </div>
+                    )}
+                    {Array.isArray(aiEvidence.tactics) && aiEvidence.tactics.length > 0 && (
+                      <div style={{ color: "var(--text-muted)", marginBottom: "0.2rem" }}>
+                        <strong>Tácticas:</strong>{" "}
+                        {aiEvidence.tactics.map((t) => String(t)).join(", ")}
+                      </div>
+                    )}
+                    {typeof aiEvidence.recommended_action_es === "string" && (
+                      <div style={{ color: "var(--text-muted)", marginBottom: "0.2rem" }}>
+                        <strong>Sugerencia:</strong> {aiEvidence.recommended_action_es}
+                      </div>
+                    )}
+                    <div className="mono" style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
+                      Modo: {String(aiEvidence.trigger_mode ?? "n/a")} | Tokens:{" "}
+                      {String(aiEvidence.total_tok_count ?? aiEvidence.total_tokens ?? 0)} | Latencia:{" "}
+                      {String(aiEvidence.latency_ms ?? 0)} ms
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                    {session.ai_enabled
+                      ? "Aún no evaluado con IA en este incidente."
+                      : "Capa IA desactivada (ORION_AI_ENABLED=false)."}
+                  </div>
+                )}
               </div>
 
               <h4 style={{ margin: "0.75rem 0 0.4rem 0", fontSize: "0.86rem" }}>

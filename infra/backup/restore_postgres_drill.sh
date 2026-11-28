@@ -45,7 +45,8 @@ trap cleanup EXIT
 
 START_TS=$(date +%s)
 docker exec "${PG_CONTAINER}" psql -U "${POSTGRES_USER}" -d postgres \
-  -c "DROP DATABASE IF EXISTS ${DRILL_DB}; CREATE DATABASE ${DRILL_DB};" >/dev/null
+  -c "DROP DATABASE IF EXISTS ${DRILL_DB};" \
+  -c "CREATE DATABASE ${DRILL_DB};" >/dev/null
 
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:${KEY_FILE}" -in "${BACKUP_FILE}" \
   | docker exec -i "${PG_CONTAINER}" pg_restore -U "${POSTGRES_USER}" -d "${DRILL_DB}" --no-owner --exit-on-error

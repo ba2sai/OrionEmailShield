@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
@@ -114,6 +115,25 @@ def test_scrypt_password_and_session_manager_roundtrip() -> None:
     assert verified == issued
     assert mgr.verify_token(token, expected_tenant_id="other-tenant") is None
     assert mgr.verify_token(token + "tamper", expected_tenant_id="t-unit") is None
+
+
+def test_api_settings_accepts_empty_and_csv_cors_origins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ORION_CORS_ALLOW_ORIGINS", "")
+    assert ApiSettings().cors_allow_origins == []
+
+    monkeypatch.setenv(
+        "ORION_CORS_ALLOW_ORIGINS",
+        "https://a.example, https://b.example",
+    )
+    assert ApiSettings().cors_allow_origins == [
+        "https://a.example",
+        "https://b.example",
+    ]
+
+    monkeypatch.setenv("ORION_CORS_ALLOW_ORIGINS", '["https://c.example"]')
+    assert ApiSettings().cors_allow_origins == ["https://c.example"]
 
 
 def test_visibility_api_full_triage_allowlist_and_export_flow(tmp_path: Path) -> None:

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+from typing import Annotated
+
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class ApiSettings(BaseSettings):
@@ -24,7 +27,7 @@ class ApiSettings(BaseSettings):
     api_host: str = Field(default="127.0.0.1")
     api_port: int = Field(default=8000, ge=1, le=65535)
     log_level: str = Field(default="INFO")
-    cors_allow_origins: list[str] = Field(default_factory=list)
+    cors_allow_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # Visibility API + Dashboard session settings (T40-T41)
     database_url: str | None = Field(default=None, repr=False)
@@ -57,6 +60,25 @@ class ApiSettings(BaseSettings):
         if value:
             raise ValueError("ORION_PERSIST_RAW_BY_DEFAULT must remain false.")
         return value
+
+    @field_validator("cors_allow_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, raw_value: object) -> list[str]:
+        if raw_value is None:
+            return []
+        if isinstance(raw_value, str):
+            stripped = raw_value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                parsed = json.loads(stripped)
+                if not isinstance(parsed, list):
+                    raise ValueError("ORION_CORS_ALLOW_ORIGINS JSON must decode to a list.")
+                return [str(item) for item in parsed]
+            return stripped.split(",")
+        if isinstance(raw_value, list | tuple):
+            return [str(item) for item in raw_value]
+        raise ValueError("ORION_CORS_ALLOW_ORIGINS must be a list or comma-separated string.")
 
     @field_validator("cors_allow_origins")
     @classmethod

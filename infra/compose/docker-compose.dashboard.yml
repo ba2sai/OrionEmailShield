@@ -86,7 +86,7 @@ services:
       - no-new-privileges:true
     mem_limit: 128m
     cpus: 0.25
-    pids_limit: 64
+    pids_limit: 128
     depends_on:
       dashboard:
         condition: service_healthy

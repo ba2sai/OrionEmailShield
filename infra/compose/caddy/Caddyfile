@@ -2,6 +2,7 @@
 	admin off
 	persist_config off
 	local_certs
+	default_sni {$ORION_DASHBOARD_BIND_IP:127.0.0.1}
 }
 
 https://127.0.0.1:8443, https://localhost:8443, https://{$ORION_DASHBOARD_BIND_IP:127.0.0.1}:8443 {

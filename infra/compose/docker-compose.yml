@@ -127,6 +127,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=128m
       - /run/clamav:rw,noexec,nosuid,nodev,size=16m,uid=100,gid=101,mode=0750
+      - /var/log/clamav:rw,noexec,nosuid,nodev,size=16m,uid=100,gid=101,mode=0750
       - /run/lock:rw,noexec,nosuid,nodev,size=4m,uid=100,gid=101,mode=0750
       - /var/lock:rw,noexec,nosuid,nodev,size=4m,uid=100,gid=101,mode=0750
     networks:

@@ -1,0 +1,93 @@
+# Hardened Visibility API + React Dashboard + Internal TLS Caddy Overlay (T40-T41 / S04 / S06 / S09)
+# Usage:
+#   docker compose --env-file /etc/orion-shield/.env \
+#     -f infra/compose/docker-compose.yml \
+#     -f infra/compose/docker-compose.onprem.yml \
+#     -f infra/compose/docker-compose.dashboard.yml \
+#     --profile scanners --profile dashboard up -d --build
+
+services:
+  dashboard:
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.dashboard
+    container_name: orion_dashboard
+    profiles:
+      - dashboard
+    user: "10001:10001"
+    read_only: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ORION_INSTANCE_ID: ${ORION_INSTANCE_ID:?ORION_INSTANCE_ID must be set}
+      ORION_TENANT_ID: ${ORION_TENANT_ID:?ORION_TENANT_ID must be set}
+      ORION_ENVIRONMENT: ${ORION_ENVIRONMENT:-onprem-poc}
+      ORION_READ_ONLY_MODE: ${ORION_READ_ONLY_MODE:-true}
+      ORION_AI_ENABLED: ${ORION_AI_ENABLED:-false}
+      ORION_PERSIST_RAW_BY_DEFAULT: ${ORION_PERSIST_RAW_BY_DEFAULT:-false}
+      ORION_M365_FOLDERS: ${ORION_M365_FOLDERS:-Inbox}
+      ORION_MONITORED_FOLDERS: ${ORION_M365_FOLDERS:-Inbox}
+      ORION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?POSTGRES_USER must be set}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB must be set}
+      ORION_SESSION_SECRET: ${ORION_SESSION_SECRET:?ORION_SESSION_SECRET must be set}
+      ORION_AUTH_USERS_JSON: ${ORION_AUTH_USERS_JSON:?ORION_AUTH_USERS_JSON must be set}
+      ORION_COOKIE_SECURE: ${ORION_COOKIE_SECURE:-true}
+      ORION_CORS_ALLOW_ORIGINS: ${ORION_CORS_ALLOW_ORIGINS:-}
+      ORION_DASHBOARD_DIST_DIR: /app/dashboard_dist
+    ports:
+      - "127.0.0.1:${ORION_DASHBOARD_HTTP_PORT:-8000}:8000"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,uid=10001,gid=10001,mode=0750
+    networks:
+      - orion_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  caddy:
+    image: caddy:2.8-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17
+    container_name: orion_caddy
+    profiles:
+      - dashboard
+    user: "10001:10001"
+    read_only: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    depends_on:
+      dashboard:
+        condition: service_healthy
+    environment:
+      ORION_DASHBOARD_BIND_IP: ${ORION_DASHBOARD_BIND_IP:-127.0.0.1}
+      XDG_DATA_HOME: /tmp/caddy-data
+      XDG_CONFIG_HOME: /tmp/caddy-config
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,uid=10001,gid=10001,mode=0750
+    ports:
+      - "${ORION_DASHBOARD_BIND_IP:-127.0.0.1}:${ORION_DASHBOARD_HTTPS_PORT:-8443}:8443"
+    networks:
+      - orion_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -qO- https://127.0.0.1:8443/v1/health | grep -q ok"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s

@@ -210,6 +210,18 @@ def test_load_notification_config_filters_placeholders_and_parses_roles() -> Non
     )
     assert test_cfg.daily_summary_recipients == ("it@firm.example", "sec@operator.example")
 
+    from scripts.m365.run_poc_cycle import _parse_mailbox_aliases
+
+    mbxs = ("a@firm.example", "b@firm.example")
+    assert _parse_mailbox_aliases("a@firm.example:Socio-1,b@firm.example:Finanzas", mbxs) == {
+        "a@firm.example": "Socio-1",
+        "b@firm.example": "Finanzas",
+    }
+    assert _parse_mailbox_aliases("Direccion,Contabilidad", mbxs) == {
+        "a@firm.example": "Direccion",
+        "b@firm.example": "Contabilidad",
+    }
+
 
 def test_slack_and_smtp_senders_and_composite_routing() -> None:
     slack_payloads: list[dict[str, Any]] = []
@@ -285,6 +297,50 @@ def test_slack_and_smtp_senders_and_composite_routing() -> None:
     assert res_med.immediate_sent is False
     assert res_med.skipped_reason == "deferred_to_daily_summary"
     assert len(sent_emails) == 1
+
+    # Soft HTML/text truncation unanalyzable (score=0) defers to daily summary
+    soft_trunc = NotificationOutboxRecord(
+        tenant_id="tenant-poc",
+        idempotency_key="alert:soft-trunc",
+        event_type="incident_opened",
+        aggregate_type="incident",
+        aggregate_id="inc-soft-1",
+        payload_redacted_json={
+            "incident_id": "inc-soft-1",
+            "mailbox_alias": "poc-mbx-02",
+            "severity": "medium",
+            "score": 0,
+            "classification": "unanalyzable",
+            "anomalies": [
+                "untrusted_auth_results_present",
+                "html_or_text_limit_exceeded",
+                "dangerous_html_elements_stripped",
+            ],
+        },
+    )
+    res_soft = dispatcher.dispatch_outbox_event(soft_trunc)
+    assert res_soft.immediate_sent is False
+    assert res_soft.skipped_reason == "deferred_to_daily_summary"
+
+    # Encrypted archive unanalyzable stays immediate even with medium severity
+    enc_unanalyzable = NotificationOutboxRecord(
+        tenant_id="tenant-poc",
+        idempotency_key="alert:enc-1",
+        event_type="incident_opened",
+        aggregate_type="incident",
+        aggregate_id="inc-enc-1",
+        payload_redacted_json={
+            "incident_id": "inc-enc-1",
+            "mailbox_alias": "poc-mbx-02",
+            "severity": "medium",
+            "score": 45,
+            "classification": "unanalyzable",
+            "anomalies": ["archive_unanalyzable_encrypted"],
+        },
+    )
+    res_enc = dispatcher.dispatch_outbox_event(enc_unanalyzable)
+    assert res_enc.immediate_sent is True
+    assert res_enc.slack_status == "sent"
 
     # Daily summary goes to BOTH daily_summary_recipients + Slack
     sum_statuses = dispatcher.send_daily_summary(

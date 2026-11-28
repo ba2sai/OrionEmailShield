@@ -1,4 +1,4 @@
-"""Typed runtime configuration for the Orion Email Shield API stub."""
+"""Typed runtime configuration for the Orion Email Shield API & dashboard."""
 
 from __future__ import annotations
 
@@ -25,6 +25,17 @@ class ApiSettings(BaseSettings):
     api_port: int = Field(default=8000, ge=1, le=65535)
     log_level: str = Field(default="INFO")
     cors_allow_origins: list[str] = Field(default_factory=list)
+
+    # Visibility API + Dashboard session settings (T40-T41)
+    database_url: str | None = Field(default=None, repr=False)
+    session_secret: str | None = Field(default=None, repr=False)
+    session_ttl_seconds: int = Field(default=28_800, ge=300, le=86_400)
+    cookie_secure: bool = Field(default=True)
+    auth_users_json: str | None = Field(default=None, repr=False)
+    dashboard_dist_dir: str | None = Field(default=None)
+    monitored_folders: str = Field(default="Inbox")
+    login_rate_limit_max: int = Field(default=10, ge=1, le=100)
+    login_rate_limit_window_seconds: int = Field(default=300, ge=30, le=3600)
 
     @field_validator("read_only_mode")
     @classmethod
@@ -54,3 +65,13 @@ class ApiSettings(BaseSettings):
         if any(item == "*" for item in cleaned):
             raise ValueError("Wildcard CORS origin '*' is forbidden by S07.")
         return cleaned
+
+    @field_validator("session_secret")
+    @classmethod
+    def _clean_placeholder_secret(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip()
+        if not clean or clean.startswith("CHANGE_ME_"):
+            return None
+        return clean

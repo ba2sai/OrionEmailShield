@@ -31,6 +31,29 @@ _OPERATIONAL_IMMEDIATE_EVENTS = frozenset(
     }
 )
 
+_CRITICAL_UNANALYZABLE_SIGNALS = frozenset(
+    {
+        "raw_size_limit_exceeded",
+        "mime_parse_exception",
+        "archive_suspicious_zip_bomb",
+        "archive_unanalyzable_encrypted",
+        "archive_error",
+        "clamav_encrypted",
+        "clamav_limit_exceeded",
+        "clamav_error",
+        "R10_UNANALYZABLE_ATTACHMENT",
+    }
+)
+
+_SOFT_TRUNCATION_ANOMALIES = frozenset(
+    {
+        "html_or_text_limit_exceeded",
+        "text_excerpt_truncated",
+        "untrusted_auth_results_present",
+        "dangerous_html_elements_stripped",
+    }
+)
+
 
 class SanitizedAlertMessage(BaseModel):
     """Redacted outbound alert representation without raw email content or secrets."""
@@ -94,10 +117,32 @@ def format_outbox_alert(
     if event_type in _OPERATIONAL_IMMEDIATE_EVENTS:
         eligible = True
     elif event_type == "incident_opened":
-        eligible = (
-            _SEVERITY_RANK.get(raw_severity, 0) >= _SEVERITY_RANK[min_severity]
-            or classification in {"confirmed_malware", "unanalyzable"}
+        raw_anomalies = {
+            str(a).strip()
+            for a in (payload.get("anomalies") or [])
+            if isinstance(a, str) and a.strip()
+        }
+        raw_rules_set = {
+            str(r).strip()
+            for r in (payload.get("matched_rules") or [])
+            if isinstance(r, str) and r.strip()
+        }
+        has_critical_unanalyzable = bool(
+            (raw_anomalies | raw_rules_set) & _CRITICAL_UNANALYZABLE_SIGNALS
         )
+        is_soft_truncation_only = (
+            classification == "unanalyzable"
+            and bool(raw_anomalies)
+            and raw_anomalies.issubset(_SOFT_TRUNCATION_ANOMALIES)
+            and not has_critical_unanalyzable
+        )
+        meets_min_sev = _SEVERITY_RANK.get(raw_severity, 0) >= _SEVERITY_RANK[min_severity]
+        if meets_min_sev or classification == "confirmed_malware":
+            eligible = True
+        elif classification == "unanalyzable":
+            eligible = not is_soft_truncation_only
+        else:
+            eligible = False
     else:
         eligible = True
 

@@ -29,6 +29,7 @@ from packages.storage.models import (
     MailboxRecord,
     MessageRefRecord,
     NotificationOutboxRecord,
+    ReviewRecord,
     SyncCursorRecord,
 )
 
@@ -965,6 +966,385 @@ class StorageRepository:
             dlq_outbox_count=dlq_outbox,
             recent_health_events=health_rows,
             incident_rows=incident_rows,
+        )
+
+    def list_mailboxes_overview(self) -> list[dict[str, Any]]:
+        """Return pseudonymized authorized mailboxes, cursor health, and message counts."""
+        mailboxes = list(
+            self.session.scalars(
+                select(MailboxRecord)
+                .where(MailboxRecord.tenant_id == self.tenant_id)
+                .order_by(MailboxRecord.address_pseudonym.asc())
+            )
+        )
+        cursors = list(
+            self.session.scalars(
+                select(SyncCursorRecord).where(SyncCursorRecord.tenant_id == self.tenant_id)
+            )
+        )
+        cursor_by_mbx: dict[str, SyncCursorRecord] = {
+            c.mailbox_id: c for c in cursors
+        }
+        msg_rows = self.session.execute(
+            select(MessageRefRecord.mailbox_id, MessageRefRecord.status).where(
+                MessageRefRecord.tenant_id == self.tenant_id
+            )
+        ).all()
+        counts_by_mbx: dict[str, Counter[str]] = {}
+        for mbx_id, st in msg_rows:
+            counts_by_mbx.setdefault(mbx_id, Counter())[st] += 1
+
+        results: list[dict[str, Any]] = []
+        for mbx in mailboxes:
+            cur = cursor_by_mbx.get(mbx.mailbox_id)
+            st_counts = counts_by_mbx.get(mbx.mailbox_id, Counter())
+            observed = sum(st_counts.values())
+            analyzed = st_counts.get("analyzed", 0)
+            partial = st_counts.get("partial_limit_exceeded", 0)
+            failed = st_counts.get("failed", 0) + st_counts.get("dead_lettered", 0)
+            results.append(
+                {
+                    "mailbox_alias": mbx.address_pseudonym,
+                    "mailbox_address": mbx.mailbox_id,
+                    "provider": mbx.provider,
+                    "folders": list(mbx.folders_json),
+                    "is_active": mbx.is_active,
+                    "cursor_status": cur.status if cur is not None else "uninitialized",
+                    "last_synced_at_utc": (
+                        cur.last_synced_at_utc.isoformat() if cur is not None else None
+                    ),
+                    "observed_count": observed,
+                    "analyzed_count": analyzed,
+                    "partial_count": partial,
+                    "failed_count": failed,
+                }
+            )
+        return results
+
+    def list_incidents(
+        self,
+        *,
+        severity: str | None = None,
+        status: str | None = None,
+        classification: str | None = None,
+        mailbox_alias: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """List tenant-scoped pseudonymized incidents with optional filters."""
+        stmt = (
+            select(IncidentRecord, MessageRefRecord, MailboxRecord)
+            .join(MessageRefRecord, IncidentRecord.message_ref_id == MessageRefRecord.id)
+            .outerjoin(MailboxRecord, MessageRefRecord.mailbox_pk == MailboxRecord.id)
+            .where(IncidentRecord.tenant_id == self.tenant_id)
+        )
+        if severity:
+            stmt = stmt.where(IncidentRecord.severity == severity.strip().lower())
+        if status:
+            stmt = stmt.where(IncidentRecord.status == status.strip().lower())
+        if classification:
+            stmt = stmt.where(
+                IncidentRecord.classification_label == classification.strip().lower()
+            )
+        if mailbox_alias:
+            stmt = stmt.where(MailboxRecord.address_pseudonym == mailbox_alias.strip())
+
+        stmt = stmt.order_by(desc(IncidentRecord.created_at_utc), desc(IncidentRecord.score))
+        rows = self.session.execute(stmt).all()
+        total = len(rows)
+        sliced = rows[offset : offset + limit]
+
+        inc_ids = [inc.id for inc, _, _ in sliced]
+        review_by_inc: dict[uuid.UUID, list[ReviewRecord]] = {}
+        if inc_ids:
+            revs = list(
+                self.session.scalars(
+                    select(ReviewRecord)
+                    .where(
+                        ReviewRecord.tenant_id == self.tenant_id,
+                        ReviewRecord.incident_id.in_(inc_ids),
+                    )
+                    .order_by(desc(ReviewRecord.created_at_utc))
+                )
+            )
+            for rev in revs:
+                review_by_inc.setdefault(rev.incident_id, []).append(rev)
+
+        items: list[dict[str, Any]] = []
+        for inc, msg_ref, mbx in sliced:
+            alias = mbx.address_pseudonym if mbx is not None else f"mbx-{msg_ref.mailbox_id[:8]}"
+            revs_for_inc = review_by_inc.get(inc.id, [])
+            items.append(
+                {
+                    "incident_id": str(inc.id),
+                    "analysis_id": str(inc.analysis_id),
+                    "mailbox_alias": alias,
+                    "mailbox_address": msg_ref.mailbox_id,
+                    "provider": msg_ref.provider,
+                    "folder_id": msg_ref.folder_id,
+                    "received_at_utc": msg_ref.received_at_utc.isoformat(),
+                    "created_at_utc": inc.created_at_utc.isoformat(),
+                    "severity": inc.severity,
+                    "score": inc.score,
+                    "classification_label": inc.classification_label,
+                    "status": inc.status,
+                    "summary_redacted": inc.summary_redacted,
+                    "review_count": len(revs_for_inc),
+                    "latest_decision": revs_for_inc[0].decision if revs_for_inc else None,
+                }
+            )
+        return items, total
+
+    def get_incident_detail(self, incident_id: uuid.UUID) -> dict[str, Any] | None:
+        """Return full tenant-scoped incident detail without raw mail body or real PII."""
+        row = self.session.execute(
+            select(IncidentRecord, MessageRefRecord, MailboxRecord, AnalysisRecord)
+            .join(MessageRefRecord, IncidentRecord.message_ref_id == MessageRefRecord.id)
+            .join(AnalysisRecord, IncidentRecord.analysis_id == AnalysisRecord.id)
+            .outerjoin(MailboxRecord, MessageRefRecord.mailbox_pk == MailboxRecord.id)
+            .where(
+                IncidentRecord.id == incident_id,
+                IncidentRecord.tenant_id == self.tenant_id,
+            )
+        ).first()
+        if row is None:
+            return None
+
+        inc, msg_ref, mbx, analysis = row
+        alias = mbx.address_pseudonym if mbx is not None else f"mbx-{msg_ref.mailbox_id[:8]}"
+        findings = self.list_findings_for_analysis(analysis.id)
+        reviews = list(
+            self.session.scalars(
+                select(ReviewRecord)
+                .where(
+                    ReviewRecord.tenant_id == self.tenant_id,
+                    ReviewRecord.incident_id == inc.id,
+                )
+                .order_by(desc(ReviewRecord.created_at_utc))
+            )
+        )
+        return {
+            "incident_id": str(inc.id),
+            "analysis_id": str(analysis.id),
+            "mailbox_alias": alias,
+            "mailbox_address": msg_ref.mailbox_id,
+            "provider": msg_ref.provider,
+            "folder_id": msg_ref.folder_id,
+            "received_at_utc": msg_ref.received_at_utc.isoformat(),
+            "created_at_utc": inc.created_at_utc.isoformat(),
+            "updated_at_utc": inc.updated_at_utc.isoformat(),
+            "severity": inc.severity,
+            "score": inc.score,
+            "classification_label": inc.classification_label,
+            "status": inc.status,
+            "summary_redacted": inc.summary_redacted,
+            "analysis": {
+                "parse_status": analysis.parse_status,
+                "parser_version": analysis.parser_version,
+                "policy_version": analysis.policy_version,
+                "raw_sha256": analysis.raw_sha256,
+                "text_sha256": analysis.text_sha256,
+                "summary_json": redact_mapping(analysis.summary_json),
+                "created_at_utc": analysis.created_at_utc.isoformat(),
+            },
+            "findings": [
+                {
+                    "id": str(f.id),
+                    "rule_id": f.rule_id,
+                    "rule_version": f.rule_version_str,
+                    "state": f.state,
+                    "weight": f.weight,
+                    "confidence": f.confidence,
+                    "source": f.source,
+                    "observation_redacted": f.observation_redacted,
+                    "evidence_redacted": redact_mapping(f.evidence_redacted_json),
+                    "observed_at_utc": f.observed_at_utc.isoformat(),
+                }
+                for f in findings
+            ],
+            "reviews": [
+                {
+                    "id": str(r.id),
+                    "actor": r.actor,
+                    "decision": r.decision,
+                    "notes_redacted": r.notes_redacted,
+                    "created_at_utc": r.created_at_utc.isoformat(),
+                }
+                for r in reviews
+            ],
+        }
+
+    def record_review(
+        self,
+        *,
+        incident_id: uuid.UUID,
+        actor: str,
+        decision: str,
+        notes: str,
+        new_status: str,
+        correlation_id: str,
+    ) -> ReviewRecord:
+        """Persist human analyst review, update incident status, and write audit_event."""
+        incident = self.get_incident(incident_id)
+        if incident is None:
+            other = self.session.get(IncidentRecord, incident_id)
+            if other is not None:
+                raise TenantIsolationError("Cross-tenant incident review denied.")
+            raise ValueError("Incident not found for tenant.")
+
+        redacted_notes = redact_sensitive_text(notes)[:1024]
+        review = ReviewRecord(
+            tenant_id=self.tenant_id,
+            incident_id=incident.id,
+            actor=actor[:128],
+            decision=decision[:32],
+            notes_redacted=redacted_notes,
+        )
+        self.session.add(review)
+        incident.status = new_status[:32]
+        incident.updated_at_utc = utc_now()
+
+        self.record_audit_event(
+            actor=actor,
+            action="incident_reviewed",
+            object_type="incident",
+            object_id=str(incident.id),
+            reason=redacted_notes or f"Decision recorded: {decision}",
+            outcome=new_status,
+            correlation_id=correlation_id,
+            metadata={"decision": decision, "new_status": new_status},
+        )
+        self.session.flush()
+        return review
+
+    def get_review_decision_counts(self, *, since_utc: datetime | None = None) -> dict[str, int]:
+        """Return counts of analyst review decisions scoped to this tenant."""
+        stmt = select(ReviewRecord.decision).where(ReviewRecord.tenant_id == self.tenant_id)
+        if since_utc is not None:
+            start = (
+                since_utc.replace(tzinfo=UTC)
+                if since_utc.tzinfo is None
+                else since_utc.astimezone(UTC)
+            )
+            stmt = stmt.where(ReviewRecord.created_at_utc >= start)
+        decisions = self.session.scalars(stmt).all()
+        return dict(Counter(decisions))
+
+    def list_allowlists(self, *, include_inactive: bool = False) -> list[AllowlistRecord]:
+        """List allowlist entries strictly scoped to this tenant."""
+        stmt = select(AllowlistRecord).where(AllowlistRecord.tenant_id == self.tenant_id)
+        if not include_inactive:
+            stmt = stmt.where(AllowlistRecord.is_active.is_(True))
+        stmt = stmt.order_by(desc(AllowlistRecord.created_at_utc))
+        return list(self.session.scalars(stmt))
+
+    def create_allowlist(
+        self,
+        *,
+        scope_type: str,
+        scope_value: str,
+        justification: str,
+        created_by: str,
+        expires_at_utc: datetime,
+        correlation_id: str,
+    ) -> AllowlistRecord:
+        """Create an expiring allowlist entry (never overrides confirmed malware)."""
+        exp = (
+            expires_at_utc.replace(tzinfo=UTC)
+            if expires_at_utc.tzinfo is None
+            else expires_at_utc.astimezone(UTC)
+        )
+        if exp <= utc_now():
+            raise ValueError("expires_at_utc must be in the future.")
+
+        clean_val = scope_value.strip().lower()[:256]
+        if not clean_val:
+            raise ValueError("scope_value must be non-empty.")
+        clean_just = redact_sensitive_text(justification.strip())[:512]
+        if len(clean_just) < 3:
+            raise ValueError("justification must be at least 3 characters.")
+
+        rec = AllowlistRecord(
+            tenant_id=self.tenant_id,
+            scope_type=scope_type[:32],
+            scope_value=clean_val,
+            justification=clean_just,
+            created_by=created_by[:128],
+            expires_at_utc=exp,
+            cannot_override_malware=True,
+            is_active=True,
+        )
+        self.session.add(rec)
+        self.session.flush()
+
+        self.record_audit_event(
+            actor=created_by,
+            action="allowlist_created",
+            object_type="allowlist",
+            object_id=str(rec.id),
+            reason=clean_just,
+            outcome="active",
+            correlation_id=correlation_id,
+            metadata={"scope_type": rec.scope_type, "expires_at_utc": exp.isoformat()},
+        )
+        self.session.flush()
+        return rec
+
+    def revoke_allowlist(
+        self,
+        *,
+        allowlist_id: uuid.UUID,
+        actor: str,
+        reason: str,
+        correlation_id: str,
+    ) -> AllowlistRecord:
+        """Deactivate a tenant-scoped allowlist entry and emit audit trail."""
+        rec = self.session.scalar(
+            select(AllowlistRecord).where(
+                AllowlistRecord.id == allowlist_id,
+                AllowlistRecord.tenant_id == self.tenant_id,
+            )
+        )
+        if rec is None:
+            other = self.session.get(AllowlistRecord, allowlist_id)
+            if other is not None:
+                raise TenantIsolationError("Cross-tenant allowlist revocation denied.")
+            raise ValueError("Allowlist entry not found for tenant.")
+
+        rec.is_active = False
+        self.record_audit_event(
+            actor=actor,
+            action="allowlist_revoked",
+            object_type="allowlist",
+            object_id=str(rec.id),
+            reason=redact_sensitive_text(reason),
+            outcome="revoked",
+            correlation_id=correlation_id,
+            metadata={"scope_type": rec.scope_type},
+        )
+        self.session.flush()
+        return rec
+
+    def list_audit_events(self, *, limit: int = 100) -> list[AuditEventRecord]:
+        """List recent tenant-scoped redacted audit events."""
+        return list(
+            self.session.scalars(
+                select(AuditEventRecord)
+                .where(AuditEventRecord.tenant_id == self.tenant_id)
+                .order_by(desc(AuditEventRecord.occurred_at_utc))
+                .limit(limit)
+            )
+        )
+
+    def list_health_events(self, *, limit: int = 100) -> list[HealthEventRecord]:
+        """List recent tenant-scoped health telemetry events."""
+        return list(
+            self.session.scalars(
+                select(HealthEventRecord)
+                .where(HealthEventRecord.tenant_id == self.tenant_id)
+                .order_by(desc(HealthEventRecord.recorded_at_utc))
+                .limit(limit)
+            )
         )
 
     def purge_expired_records(

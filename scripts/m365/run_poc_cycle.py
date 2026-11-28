@@ -43,6 +43,30 @@ def _parse_csv(name: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
+def _parse_mailbox_aliases(raw_env: str, mailbox_ids: tuple[str, ...]) -> dict[str, str]:
+    """Map mailbox_id -> human-friendly local alias (pair syntax or positional CSV)."""
+    clean = raw_env.strip()
+    if not clean:
+        return {}
+    entries = [item.strip() for item in clean.split(",") if item.strip()]
+    if not entries:
+        return {}
+    aliases: dict[str, str] = {}
+    if all(":" in item for item in entries):
+        for item in entries:
+            mbx, alias = item.split(":", 1)
+            mbx_clean = mbx.strip().lower()
+            alias_clean = alias.strip()[:64]
+            if mbx_clean and alias_clean and not alias_clean.startswith("CHANGE_ME_"):
+                aliases[mbx_clean] = alias_clean
+        return aliases
+
+    for idx, mbx_id in enumerate(mailbox_ids):
+        if idx < len(entries) and entries[idx] and not entries[idx].startswith("CHANGE_ME_"):
+            aliases[mbx_id.strip().lower()] = entries[idx][:64]
+    return aliases
+
+
 def _parse_cutoff(raw: str) -> datetime:
     cleaned = raw.strip()
     if cleaned.endswith("Z"):
@@ -94,13 +118,17 @@ def main(argv: list[str] | None = None) -> int:
     cutoff_utc = _parse_cutoff(_require_env("ORION_M365_CUTOFF_UTC"))
     confidential_domains = frozenset(d.lower() for d in _parse_csv("ORION_CONFIDENTIAL_DOMAINS"))
     protected_domains = tuple(d.lower() for d in _parse_csv("ORION_PROTECTED_DOMAINS"))
+    alias_map = _parse_mailbox_aliases(
+        os.environ.get("ORION_M365_MAILBOX_ALIASES", ""),
+        mailbox_ids,
+    )
 
     mailboxes = tuple(
         AuthorizedMailbox(
             provider=ProviderType.M365,
             tenant_id=tenant_id,
             mailbox_id=mbx_id,
-            address_pseudonym=f"poc-mbx-{idx + 1:02d}",
+            address_pseudonym=alias_map.get(mbx_id.strip().lower(), f"poc-mbx-{idx + 1:02d}"),
             folders=folders,
         )
         for idx, mbx_id in enumerate(mailbox_ids)

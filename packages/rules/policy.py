@@ -24,6 +24,8 @@ class RulePolicyConfig(BaseModel):
     weight_financial_social_eng: int = Field(default=20, ge=0, le=100)
     weight_trusted_auth_failure: int = Field(default=20, ge=0, le=100)
     weight_confirmed_malware: int = Field(default=100, ge=0, le=100)
+    weight_blacklist_high_risk: int = Field(default=40, ge=0, le=100)
+    weight_blacklist_medium_risk: int = Field(default=25, ge=0, le=100)
 
     medium_threshold: int = Field(default=30, ge=1, le=99)
     high_threshold: int = Field(default=60, ge=1, le=99)

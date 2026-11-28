@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from apps.worker.queue import JobQueue
 from apps.worker.retry import BackoffPolicy, compute_retry_delay
 from packages.analyzers.ai import AiTriageService
+from packages.analyzers.blacklists import DomainBlacklistService
 from packages.analyzers.rdap_dns import DomainIntelService
 from packages.analyzers.scanners import ClamAvScanner, RspamdScanner
 from packages.connectors.base.errors import (
@@ -96,6 +97,7 @@ class MessageJobWorker:
         backoff_policy: BackoffPolicy | None = None,
         max_mime_bytes: int = 25_000_000,
         domain_intel_service: DomainIntelService | None = None,
+        blacklist_service: DomainBlacklistService | None = None,
         rspamd_scanner: RspamdScanner | None = None,
         clamav_scanner: ClamAvScanner | None = None,
         rule_engine: RuleEngine | None = None,
@@ -109,6 +111,7 @@ class MessageJobWorker:
         self.backoff_policy = backoff_policy or BackoffPolicy()
         self.max_mime_bytes = max_mime_bytes
         self.domain_intel_service = domain_intel_service
+        self.blacklist_service = blacklist_service
         self.rspamd_scanner = rspamd_scanner
         self.clamav_scanner = clamav_scanner
         self.rule_engine = rule_engine
@@ -342,6 +345,22 @@ class MessageJobWorker:
                     if self.domain_intel_service is not None and primary_domain
                     else None
                 )
+                blacklist_res = None
+                if self.blacklist_service is not None:
+                    candidate_domains: list[str] = []
+                    if primary_domain:
+                        candidate_domains.append(primary_domain)
+                    url_cap = self.blacklist_service.policy.max_url_domains_per_message
+                    url_domains: list[str] = []
+                    for url_item in dto.extracted_urls:
+                        dom = url_item.registrable_domain or url_item.host_ascii
+                        if dom and dom not in candidate_domains and dom not in url_domains:
+                            url_domains.append(dom)
+                        if len(url_domains) >= url_cap:
+                            break
+                    candidate_domains.extend(url_domains)
+                    if candidate_domains:
+                        blacklist_res = self.blacklist_service.check_domains(candidate_domains)
                 rspamd_res = (
                     self.rspamd_scanner.scan_mime(raw_mime)
                     if self.rspamd_scanner is not None
@@ -382,6 +401,7 @@ class MessageJobWorker:
                         RuleEvaluationContext(
                             dto=dto,
                             domain_intel=domain_intel,
+                            blacklist_result=blacklist_res,
                             clamav_results=clam_results,
                             rspamd_result=rspamd_res,
                             sender_is_new=None,

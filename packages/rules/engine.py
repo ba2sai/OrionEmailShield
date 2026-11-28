@@ -101,6 +101,7 @@ class RuleEngine:
             self._eval_r07_financial_social_eng(ctx, now_utc),
             self._eval_r08_trusted_auth_failure(ctx, now_utc),
             self._eval_r09_confirmed_malware(ctx, now_utc),
+            self._eval_r12_domain_blacklist(ctx, now_utc),
         ]
         r10, unanalyzable_degraded = self._eval_r10_unanalyzable(ctx, now_utc)
         raw_findings.append(r10)
@@ -639,4 +640,118 @@ class RuleEngine:
                 observation_redacted="All inspected parsers/scanners completed normally.",
             ),
             False,
+        )
+
+    def _eval_r12_domain_blacklist(
+        self,
+        ctx: RuleEvaluationContext,
+        now_utc: datetime,
+    ) -> RuleFinding:
+        bl = ctx.blacklist_result
+        if bl is None:
+            return RuleFinding(
+                rule_id="R12_DOMAIN_BLACKLIST",
+                rule_version=self.RULE_VERSION,
+                correlation_group="domain_reputation",
+                state="unknown",
+                weight=0,
+                confidence=0.0,
+                source="none",
+                observed_at_utc=now_utc,
+                observation_redacted="Domain blacklist inspection was not executed.",
+            )
+
+        if bl.hits:
+            is_high = bl.highest_severity == "high"
+            weight = (
+                self.policy.weight_blacklist_high_risk
+                if is_high
+                else self.policy.weight_blacklist_medium_risk
+            )
+            sources = ",".join(sorted({h.source for h in bl.hits}))[:128]
+            desc = "; ".join(
+                f"{h.domain} -> {h.source} ({h.category})" for h in bl.hits[:5]
+            )
+            return RuleFinding(
+                rule_id="R12_DOMAIN_BLACKLIST",
+                rule_version=self.RULE_VERSION,
+                correlation_group="domain_reputation",
+                state="match",
+                weight=weight,
+                confidence=0.9 if is_high else 0.7,
+                source=sources or "hybrid_blacklist",
+                observed_at_utc=bl.observed_at_utc,
+                observation_redacted=redact_sensitive_text(
+                    f"Domain blacklist hit: {desc}"
+                )[:512],
+                evidence_redacted=redact_mapping(
+                    {
+                        "highest_severity": bl.highest_severity,
+                        "checked_domains": list(bl.checked_domains),
+                        "hits": [
+                            {
+                                "domain": h.domain,
+                                "registrable_domain": h.registrable_domain,
+                                "source": h.source,
+                                "category": h.category,
+                                "severity": h.severity,
+                                "from_cache": h.from_cache,
+                            }
+                            for h in bl.hits[:10]
+                        ],
+                    }
+                ),
+            )
+
+        if bl.degraded_sources and not bl.checked_domains:
+            src = ",".join(bl.degraded_sources)[:128]
+            return RuleFinding(
+                rule_id="R12_DOMAIN_BLACKLIST",
+                rule_version=self.RULE_VERSION,
+                correlation_group="domain_reputation",
+                state="unknown",
+                weight=0,
+                confidence=0.0,
+                source=src or "hybrid_blacklist",
+                observed_at_utc=bl.observed_at_utc,
+                observation_redacted=redact_sensitive_text(
+                    f"Blacklist lookup degraded/rate-limited: {', '.join(bl.degraded_sources)}"
+                )[:512],
+                evidence_redacted={"degraded_sources": list(bl.degraded_sources)},
+            )
+
+        if bl.degraded_sources:
+            src = ",".join(bl.degraded_sources)[:128]
+            return RuleFinding(
+                rule_id="R12_DOMAIN_BLACKLIST",
+                rule_version=self.RULE_VERSION,
+                correlation_group="domain_reputation",
+                state="unknown",
+                weight=0,
+                confidence=0.0,
+                source=src,
+                observed_at_utc=bl.observed_at_utc,
+                observation_redacted=redact_sensitive_text(
+                    "Blacklist lookup partially degraded without positive hits: "
+                    + ", ".join(bl.degraded_sources)
+                )[:512],
+                evidence_redacted={
+                    "checked_domains": list(bl.checked_domains),
+                    "degraded_sources": list(bl.degraded_sources),
+                },
+            )
+
+        return RuleFinding(
+            rule_id="R12_DOMAIN_BLACKLIST",
+            rule_version=self.RULE_VERSION,
+            correlation_group="domain_reputation",
+            state="no_match",
+            weight=0,
+            confidence=0.85,
+            source="hybrid_blacklist",
+            observed_at_utc=bl.observed_at_utc,
+            observation_redacted=(
+                f"Checked {len(bl.checked_domains)} domain(s); zero blacklist matches."
+            ),
+            evidence_redacted={"checked_domains": list(bl.checked_domains)},
         )

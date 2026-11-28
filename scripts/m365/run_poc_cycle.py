@@ -13,6 +13,10 @@ from apps.worker.processor import MessageJobWorker
 from apps.worker.queue import InMemoryJobQueue, JobQueue, RedisJobQueue
 from apps.worker.retry import BackoffPolicy
 from packages.analyzers.ai import AiTriageService, load_ai_config_from_env
+from packages.analyzers.blacklists import (
+    DomainBlacklistService,
+    load_blacklist_policy_from_env,
+)
 from packages.analyzers.rdap_dns import (
     DnspythonDnsProvider,
     DomainIntelCache,
@@ -210,6 +214,11 @@ def main(argv: list[str] | None = None) -> int:
             protected_domains=frozenset(protected_domains),
         )
         ai_service = AiTriageService(ai_cfg) if ai_cfg.enabled else None
+        blacklist_policy = load_blacklist_policy_from_env(
+            confidential_domains=confidential_domains,
+            protected_domains=frozenset(protected_domains),
+        )
+        blacklist_svc = DomainBlacklistService(blacklist_policy, cache=intel_cache)
         worker = MessageJobWorker(
             session_factory=session_factory,
             tenant_id=tenant_id,
@@ -217,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             backoff_policy=backoff,
             max_mime_bytes=int(os.environ.get("ORION_MIME_MAX_RAW_BYTES", "25000000")),
             domain_intel_service=domain_intel_svc,
+            blacklist_service=blacklist_svc,
             rspamd_scanner=rspamd_scanner,
             clamav_scanner=clamav_scanner,
             rule_engine=RuleEngine(),

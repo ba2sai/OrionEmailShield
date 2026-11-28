@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from packages.analyzers.blacklists.models import DomainBlacklistResult
 from packages.analyzers.rdap_dns.models import DomainIntelligenceResult
 from packages.analyzers.scanners.models import ClamAvScanResult, RspamdScanResult
 from packages.normalization.dto import NormalizedEmailDTO
@@ -53,6 +54,7 @@ class RuleEvaluationContext(BaseModel):
 
     dto: NormalizedEmailDTO
     domain_intel: DomainIntelligenceResult | None = None
+    blacklist_result: DomainBlacklistResult | None = None
     clamav_results: tuple[ClamAvScanResult, ...] = ()
     rspamd_result: RspamdScanResult | None = None
     sender_is_new: bool | None = None

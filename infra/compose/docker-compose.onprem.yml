@@ -1,0 +1,26 @@
+# On-premise Proxmox loopback-only override for host systemd workers (T22 / S04)
+# Usage: docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.onprem.yml --profile scanners up -d
+# Security invariant: NEVER bind 0.0.0.0 — strictly 127.0.0.1 loopback + Ubuntu UFW default-deny inbound.
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${ORION_ONPREM_PG_PORT:-5432}:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:${ORION_ONPREM_REDIS_PORT:-6379}:6379"
+
+  rspamd:
+    ports:
+      - "127.0.0.1:${ORION_ONPREM_RSPAMD_PORT:-11333}:11333"
+
+  clamav:
+    environment:
+      CLAMAV_NO_FRESHCLAM: ${CLAMAV_NO_FRESHCLAM:-false}
+    ports:
+      - "127.0.0.1:${ORION_ONPREM_CLAMAV_PORT:-3310}:3310"
+
+networks:
+  orion_internal:
+    internal: false

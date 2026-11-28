@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from apps.worker.queue import JobQueue
 from apps.worker.retry import BackoffPolicy, compute_retry_delay
+from packages.analyzers.rdap_dns import DomainIntelService
+from packages.analyzers.scanners import ClamAvScanner, RspamdScanner
 from packages.connectors.base.errors import (
     ConnectorAuthError,
     ConnectorCursorExpiredError,
@@ -30,6 +32,7 @@ from packages.connectors.base.models import (
 from packages.normalization.dto import NormalizedEmailDTO
 from packages.normalization.mime_parser import BoundedMimeParser
 from packages.privacy.redaction import redact_sensitive_text
+from packages.rules import AllowlistEntry, RuleEngine, RuleEvaluationContext
 from packages.storage.models import NotificationOutboxRecord
 from packages.storage.repository import StorageRepository
 
@@ -82,6 +85,11 @@ class MessageJobWorker:
         parser: BoundedMimeParser | None = None,
         backoff_policy: BackoffPolicy | None = None,
         max_mime_bytes: int = 25_000_000,
+        domain_intel_service: DomainIntelService | None = None,
+        rspamd_scanner: RspamdScanner | None = None,
+        clamav_scanner: ClamAvScanner | None = None,
+        rule_engine: RuleEngine | None = None,
+        protected_domains: tuple[str, ...] = (),
     ) -> None:
         self.session_factory = session_factory
         self.tenant_id = tenant_id
@@ -89,6 +97,11 @@ class MessageJobWorker:
         self.parser = parser or BoundedMimeParser()
         self.backoff_policy = backoff_policy or BackoffPolicy()
         self.max_mime_bytes = max_mime_bytes
+        self.domain_intel_service = domain_intel_service
+        self.rspamd_scanner = rspamd_scanner
+        self.clamav_scanner = clamav_scanner
+        self.rule_engine = rule_engine
+        self.protected_domains = protected_domains
 
     def ingest_sync_batch(
         self,
@@ -304,9 +317,117 @@ class MessageJobWorker:
             if not proof.verified_absent:
                 raise RuntimeError("Ephemeral raw MIME deletion proof failed.")
 
+            msg_status = "analyzed" if dto.parse_status == "ok" else dto.parse_status
+
+            if self.rule_engine is not None:
+                primary_domain = (
+                    dto.headers.from_addresses[0].domain_ascii
+                    if dto.headers.from_addresses
+                    else ""
+                )
+                domain_intel = (
+                    self.domain_intel_service.lookup_domain(primary_domain)
+                    if self.domain_intel_service is not None and primary_domain
+                    else None
+                )
+                rspamd_res = (
+                    self.rspamd_scanner.scan_mime(raw_mime)
+                    if self.rspamd_scanner is not None
+                    else None
+                )
+                clam_results = (
+                    (self.clamav_scanner.scan_bytes(raw_mime),)
+                    if self.clamav_scanner is not None
+                    else ()
+                )
+
+                with self.session_factory() as session:
+                    repo = StorageRepository(session, self.tenant_id)
+                    leased_job = repo.get_job(job.id)
+                    if leased_job is None:
+                        session.commit()
+                        return None
+
+                    mailbox_alias = (
+                        repo.get_mailbox_pseudonym(
+                            provider=raw_ref.provider.value,
+                            mailbox_id=raw_ref.mailbox_id,
+                        )
+                        or f"mbx-{raw_ref.mailbox_id[:8]}"
+                    )
+                    db_allowlists = repo.list_active_allowlist_entries()
+                    allow_entries = tuple(
+                        AllowlistEntry(
+                            scope_type=entry.scope_type,
+                            scope_value=entry.scope_value,
+                            justification=entry.justification,
+                            expires_at_utc=entry.expires_at_utc,
+                        )
+                        for entry in db_allowlists
+                        if entry.scope_type in {"registrable_domain", "sender_address"}
+                    )
+                    risk = self.rule_engine.evaluate(
+                        RuleEvaluationContext(
+                            dto=dto,
+                            domain_intel=domain_intel,
+                            clamav_results=clam_results,
+                            rspamd_result=rspamd_res,
+                            sender_is_new=None,
+                            protected_domains=self.protected_domains,
+                            allowlist_entries=allow_entries,
+                        )
+                    )
+                    if risk.classification_label == "confirmed_malware":
+                        severity: str | None = "critical"
+                    elif risk.classification_label == "unanalyzable":
+                        severity = "medium" if risk.risk_level == "low" else risk.risk_level
+                    elif risk.risk_level in {"medium", "high", "critical"}:
+                        severity = risk.risk_level
+                    else:
+                        severity = None
+
+                    matched_rules = [
+                        finding.rule_id
+                        for finding in risk.findings
+                        if finding.state == "match" and not finding.suppressed_by_allowlist
+                    ]
+                    incident_summary = (
+                        f"score={risk.score} label={risk.classification_label} "
+                        f"rules={','.join(matched_rules) or 'none'}"
+                    )
+                    outbox_extra = {
+                        "score": risk.score,
+                        "matched_rules": matched_rules,
+                        "mailbox_alias": mailbox_alias,
+                        "summary_redacted": incident_summary,
+                        "disclaimer": risk.disclaimer,
+                    }
+                    analysis_rec, _ = repo.record_analysis_and_incident_idempotent(
+                        message_ref_id=msg_ref.id,
+                        dto=dto,
+                        policy_version=risk.policy_version,
+                        correlation_id=correlation_id,
+                        incident_severity=severity,
+                        incident_score=risk.score,
+                        classification_label=risk.classification_label,
+                        incident_summary=incident_summary if severity is not None else None,
+                        outbox_extra_payload=outbox_extra if severity is not None else None,
+                    )
+                    if not repo.list_findings_for_analysis(analysis_rec.id):
+                        repo.record_findings(
+                            analysis_id=analysis_rec.id,
+                            findings=risk.findings,
+                        )
+                    repo.mark_job_succeeded(
+                        leased_job,
+                        message_status=msg_status,
+                        raw_sha256=dto.raw_sha256,
+                    )
+                    session.commit()
+                return "succeeded"
+
             severity, classification = _classify_dto_incident(dto)
             score = 65 if severity == "high" else (35 if severity == "medium" else 0)
-            msg_status = "analyzed" if dto.parse_status == "ok" else dto.parse_status
 
             with self.session_factory() as session:
                 repo = StorageRepository(session, self.tenant_id)
@@ -499,7 +620,7 @@ class MessageJobWorker:
 
     def dispatch_outbox(
         self,
-        sender_fn: Callable[[NotificationOutboxRecord], None],
+        sender_fn: Callable[[NotificationOutboxRecord], object],
         *,
         limit: int = 50,
     ) -> tuple[int, int]:

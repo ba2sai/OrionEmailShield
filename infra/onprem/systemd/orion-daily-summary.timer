@@ -1,0 +1,9 @@
+[Unit]
+Description=Orion Email Shield - Daily Sanitized PoC Summary Timer
+
+[Timer]
+OnCalendar=*-*-* 18:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

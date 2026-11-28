@@ -1,0 +1,23 @@
+[Unit]
+Description=Orion Email Shield - Tenant Retention & Ephemeral TTL Purge
+After=docker.service
+
+[Service]
+Type=oneshot
+User=labadmin
+Group=labadmin
+WorkingDirectory=/home/labadmin/dev/OrionEmailShield
+Environment=PYTHONPATH=/home/labadmin/dev/OrionEmailShield
+EnvironmentFile=/etc/orion-shield/.env
+ExecStart=/home/labadmin/dev/OrionEmailShield/.venv/bin/python -m scripts.m365.run_poc_cycle --purge-only
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/orion-shield/ephemeral
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

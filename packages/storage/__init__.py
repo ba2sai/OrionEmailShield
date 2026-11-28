@@ -24,6 +24,7 @@ from packages.storage.models import (
     SyncCursorRecord,
 )
 from packages.storage.repository import (
+    DailySummaryMetrics,
     RetentionPurgeReport,
     StorageRepository,
     TenantIsolationError,
@@ -34,6 +35,7 @@ __all__ = [
     "AnalysisRecord",
     "AuditEventRecord",
     "Base",
+    "DailySummaryMetrics",
     "FindingRecord",
     "HealthEventRecord",
     "IncidentRecord",

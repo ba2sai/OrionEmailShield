@@ -1,0 +1,9 @@
+[Unit]
+Description=Orion Email Shield - Daily Retention & Ephemeral TTL Purge Timer
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

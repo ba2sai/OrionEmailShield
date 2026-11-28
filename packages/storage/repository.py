@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, desc, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,7 @@ from packages.privacy.redaction import redact_mapping, redact_sensitive_text
 from packages.rules.models import RuleFinding
 from packages.storage.base import utc_now
 from packages.storage.models import (
+    AllowlistRecord,
     AnalysisRecord,
     AuditEventRecord,
     FindingRecord,
@@ -46,6 +48,27 @@ class RetentionPurgeReport:
     outbox_events_deleted: int
     audit_events_deleted: int
     purged_at_utc: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class DailySummaryMetrics:
+    """Tenant-scoped daily operational & incident summary metrics without raw content."""
+
+    window_start_utc: datetime
+    window_end_utc: datetime
+    messages_observed: int
+    messages_analyzed: int
+    messages_partial: int
+    messages_failed: int
+    messages_dead_lettered: int
+    coverage_ratio: float
+    incidents_by_severity: dict[str, int]
+    incidents_by_label: dict[str, int]
+    top_matched_rules: list[tuple[str, int]]
+    pending_outbox_count: int
+    dlq_outbox_count: int
+    recent_health_events: list[dict[str, Any]]
+    incident_rows: list[dict[str, Any]]
 
 
 class StorageRepository:
@@ -508,6 +531,7 @@ class StorageRepository:
         incident_score: int = 0,
         classification_label: str = "suspicion",
         incident_summary: str | None = None,
+        outbox_extra_payload: Mapping[str, Any] | None = None,
     ) -> tuple[AnalysisRecord, IncidentRecord | None]:
         """Persist minimized analysis and optional deduplicated incident/outbox idempotently."""
         self._assert_tenant(dto.tenant_id)
@@ -581,18 +605,24 @@ class StorageRepository:
                 self.session.add(incident)
                 self.session.flush()
 
-                self.enqueue_outbox_idempotent(
-                    idempotency_key=f"alert:{inc_key}",
-                    event_type="incident_opened",
-                    aggregate_type="incident",
-                    aggregate_id=str(incident.id),
-                    payload={
+                outbox_payload: dict[str, Any] = {}
+                if outbox_extra_payload:
+                    outbox_payload.update(dict(outbox_extra_payload))
+                outbox_payload.update(
+                    {
                         "incident_id": str(incident.id),
                         "message_ref_id": str(message_ref_id),
                         "severity": incident.severity,
                         "classification": incident.classification_label,
                         "anomalies": list(dto.anomalies),
-                    },
+                    }
+                )
+                self.enqueue_outbox_idempotent(
+                    idempotency_key=f"alert:{inc_key}",
+                    event_type="incident_opened",
+                    aggregate_type="incident",
+                    aggregate_id=str(incident.id),
+                    payload=outbox_payload,
                 )
                 self.record_audit_event(
                     actor="worker",
@@ -792,6 +822,150 @@ class StorageRepository:
             MessageRefRecord.received_at_utc >= since_utc,
         )
         return {row[0]: row[1] for row in self.session.execute(stmt).all()}
+
+    def get_mailbox_pseudonym(self, *, provider: str, mailbox_id: str) -> str | None:
+        """Return configured pseudonym for an authorized mailbox within this tenant."""
+        stmt = select(MailboxRecord.address_pseudonym).where(
+            MailboxRecord.provider == provider,
+            MailboxRecord.tenant_id == self.tenant_id,
+            MailboxRecord.mailbox_id == mailbox_id,
+        )
+        return self.session.scalar(stmt)
+
+    def list_active_allowlist_entries(
+        self,
+        *,
+        now_utc: datetime | None = None,
+    ) -> list[AllowlistRecord]:
+        """Return active, unexpired allowlist rules strictly scoped to this tenant."""
+        now = now_utc or utc_now()
+        stmt = select(AllowlistRecord).where(
+            AllowlistRecord.tenant_id == self.tenant_id,
+            AllowlistRecord.is_active.is_(True),
+            AllowlistRecord.expires_at_utc > now,
+        )
+        return list(self.session.scalars(stmt))
+
+    def get_daily_summary_metrics(
+        self,
+        *,
+        since_utc: datetime,
+        until_utc: datetime | None = None,
+        max_incidents: int = 50,
+    ) -> DailySummaryMetrics:
+        """Aggregate sanitized daily operational & incident metrics for this tenant (S10)."""
+        start = (
+            since_utc.replace(tzinfo=UTC)
+            if since_utc.tzinfo is None
+            else since_utc.astimezone(UTC)
+        )
+        raw_end = until_utc or utc_now()
+        end = raw_end.replace(tzinfo=UTC) if raw_end.tzinfo is None else raw_end.astimezone(UTC)
+
+        msg_rows = self.session.execute(
+            select(MessageRefRecord.status).where(
+                MessageRefRecord.tenant_id == self.tenant_id,
+                MessageRefRecord.first_seen_at_utc >= start,
+                MessageRefRecord.first_seen_at_utc <= end,
+            )
+        ).all()
+        msg_counts: Counter[str] = Counter(row[0] for row in msg_rows)
+        observed = len(msg_rows)
+        analyzed = msg_counts.get("analyzed", 0)
+        partial = msg_counts.get("partial_limit_exceeded", 0)
+        failed = msg_counts.get("failed", 0)
+        dead_lettered = msg_counts.get("dead_lettered", 0)
+        coverage = round((analyzed + partial) / observed, 4) if observed > 0 else 1.0
+
+        inc_stmt = (
+            select(IncidentRecord, MessageRefRecord, MailboxRecord)
+            .join(MessageRefRecord, IncidentRecord.message_ref_id == MessageRefRecord.id)
+            .outerjoin(MailboxRecord, MessageRefRecord.mailbox_pk == MailboxRecord.id)
+            .where(
+                IncidentRecord.tenant_id == self.tenant_id,
+                IncidentRecord.created_at_utc >= start,
+                IncidentRecord.created_at_utc <= end,
+            )
+            .order_by(desc(IncidentRecord.score), desc(IncidentRecord.created_at_utc))
+        )
+        inc_joined = self.session.execute(inc_stmt).all()
+        by_sev: Counter[str] = Counter()
+        by_label: Counter[str] = Counter()
+        incident_rows: list[dict[str, Any]] = []
+        for idx, (inc, msg_ref, mbx) in enumerate(inc_joined):
+            by_sev[inc.severity] += 1
+            by_label[inc.classification_label] += 1
+            if idx < max_incidents:
+                alias = (
+                    mbx.address_pseudonym
+                    if mbx is not None
+                    else f"mbx-{msg_ref.mailbox_id[:8]}"
+                )
+                incident_rows.append(
+                    {
+                        "incident_id": str(inc.id),
+                        "created_at_utc": inc.created_at_utc.isoformat(),
+                        "mailbox_alias": alias,
+                        "severity": inc.severity,
+                        "score": inc.score,
+                        "classification_label": inc.classification_label,
+                        "status": inc.status,
+                        "summary_redacted": inc.summary_redacted,
+                    }
+                )
+
+        finding_rules = self.session.scalars(
+            select(FindingRecord.rule_id).where(
+                FindingRecord.tenant_id == self.tenant_id,
+                FindingRecord.state == "match",
+                FindingRecord.observed_at_utc >= start,
+                FindingRecord.observed_at_utc <= end,
+            )
+        ).all()
+        top_rules = Counter(finding_rules).most_common(10)
+
+        outbox_statuses = self.session.scalars(
+            select(NotificationOutboxRecord.status).where(
+                NotificationOutboxRecord.tenant_id == self.tenant_id,
+            )
+        ).all()
+        outbox_counts = Counter(outbox_statuses)
+        pending_outbox = outbox_counts.get("pending", 0) + outbox_counts.get("retry_scheduled", 0)
+        dlq_outbox = outbox_counts.get("dead_lettered", 0)
+
+        health_recs = self.session.scalars(
+            select(HealthEventRecord)
+            .where(HealthEventRecord.tenant_id == self.tenant_id)
+            .order_by(desc(HealthEventRecord.recorded_at_utc))
+            .limit(10)
+        ).all()
+        health_rows = [
+            {
+                "component": ev.component,
+                "status": ev.status,
+                "detail_redacted": ev.detail_redacted,
+                "recorded_at_utc": ev.recorded_at_utc.isoformat(),
+            }
+            for ev in health_recs
+        ]
+
+        return DailySummaryMetrics(
+            window_start_utc=start,
+            window_end_utc=end,
+            messages_observed=observed,
+            messages_analyzed=analyzed,
+            messages_partial=partial,
+            messages_failed=failed,
+            messages_dead_lettered=dead_lettered,
+            coverage_ratio=coverage,
+            incidents_by_severity=dict(by_sev),
+            incidents_by_label=dict(by_label),
+            top_matched_rules=top_rules,
+            pending_outbox_count=pending_outbox,
+            dlq_outbox_count=dlq_outbox,
+            recent_health_events=health_rows,
+            incident_rows=incident_rows,
+        )
 
     def purge_expired_records(
         self,

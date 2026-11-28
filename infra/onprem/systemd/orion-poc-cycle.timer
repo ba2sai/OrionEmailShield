@@ -1,0 +1,11 @@
+[Unit]
+Description=Orion Email Shield - Run M365 PoC Sync & Analysis Every 2 Minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+Persistent=true
+RandomizedDelaySec=10
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,24 @@
+[Unit]
+Description=Orion Email Shield - Bounded M365 PoC Sync, Analyze & Alert Cycle
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=labadmin
+Group=labadmin
+WorkingDirectory=/home/labadmin/dev/OrionEmailShield
+Environment=PYTHONPATH=/home/labadmin/dev/OrionEmailShield
+EnvironmentFile=/etc/orion-shield/.env
+ExecStart=/home/labadmin/dev/OrionEmailShield/.venv/bin/python -m scripts.m365.run_poc_cycle --max-items 100 --max-jobs 200
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/orion-shield/ephemeral
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

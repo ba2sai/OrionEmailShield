@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
             intel_cache = RedisDomainIntelCache(redis_client, tenant_id=tenant_id)
 
         rdap_policy = DomainLookupPolicy(
-            lookup_timeout_seconds=float(os.environ.get("ORION_RDAP_TIMEOUT_SECONDS", "3.0")),
+            timeout_seconds=float(os.environ.get("ORION_RDAP_TIMEOUT_SECONDS", "3.0")),
             positive_ttl_seconds=int(os.environ.get("ORION_RDAP_POSITIVE_TTL_SECONDS", "86400")),
             negative_ttl_seconds=int(os.environ.get("ORION_RDAP_NEGATIVE_TTL_SECONDS", "900")),
             rate_limit_max_requests=int(os.environ.get("ORION_RDAP_RATE_LIMIT_MAX", "30")),

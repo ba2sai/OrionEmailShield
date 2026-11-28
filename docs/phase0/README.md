@@ -11,8 +11,8 @@
 
 | Entregable | Archivo / Evidencia | Estado actual |
 | :--- | :--- | :--- |
-| **T00** | [T00-ficha-levantamiento-cliente.md](T00-ficha-levantamiento-cliente.md) | Plantilla lista (`template_ready`) — pendiente entrevista real |
-| **T01** | [T01-acuerdo-piloto-y-tratamiento-datos-ley81.md](T01-acuerdo-piloto-y-tratamiento-datos-ley81.md) | Borrador operativo (`template_ready`) — pendiente confirmación escrita |
+| **T00** | [T00-ficha-levantamiento-cliente.md](T00-ficha-levantamiento-cliente.md) | Completado con cliente PoC 7d (`done` — evidencia real fuera de Git) |
+| **T01** | [T01-acuerdo-piloto-y-tratamiento-datos-ley81.md](T01-acuerdo-piloto-y-tratamiento-datos-ley81.md) | PoC 7d aprobada por cliente (`done` — confirmación escrita fuera de Git) |
 | **T02** | [manifest.json](../../tests/fixtures/mime/manifest.json) y [test_phase0_corpus_outcomes.py](../../tests/unit/test_phase0_corpus_outcomes.py) | Completado y verificado offline (`done`) |
-| **T03** | [ADR-0001](../adr/ADR-0001-mvp-architecture-and-security-boundaries.md), [STRIDE-initial.md](../threat-model/STRIDE-initial.md) y [security-controls-S01-S14.md](../architecture/security-controls-S01-S14.md) | Revisado en Fase 1 (`ready_for_g0_approval`) |
-| **G0** | [G0-gate-checklist.md](G0-gate-checklist.md) | Pendiente de firmas y autorización del cliente |
+| **T03** | [ADR-0001](../adr/ADR-0001-mvp-architecture-and-security-boundaries.md), [STRIDE-initial.md](../threat-model/STRIDE-initial.md) y [security-controls-S01-S14.md](../architecture/security-controls-S01-S14.md) | Revisado y aprobado en G0 (`done`) |
+| **G0** | [G0-gate-checklist.md](G0-gate-checklist.md) | **APROBADO (2026-11-27)** para PoC M365 Proxmox 7 días (5 buzones, `Inbox`, ES/EN) |

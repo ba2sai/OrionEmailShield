@@ -20,14 +20,23 @@
 
 | ID | Dependencias | Estado | Descripción y alcance | Criterios de aceptación |
 | :--- | :--- | :--- | :--- | :--- |
-| **T00** | — | `template_ready` | Plantilla de entrevista e inventario sin credenciales ([T00-ficha-levantamiento-cliente.md](../phase0/T00-ficha-levantamiento-cliente.md)). | Ficha completada tras entrevista real, cero credenciales y aprobación de alcance. |
-| **T01** | T00 | `template_ready` | Borrador de acuerdo piloto y tratamiento de datos Ley 81 ([T01-acuerdo-piloto-y-tratamiento-datos-ley81.md](../phase0/T01-acuerdo-piloto-y-tratamiento-datos-ley81.md)). | Responsable confirma por escrito región, subprocesadores, retención, revocación y horario. |
+| **T00** | — | `done` | Inventario técnico confirmado (M365 Basic/Estándar/E5, 50 buzones totales, 5 buzones PoC `Inbox`, ES/EN, 100–250 correos/día, VM Proxmox on-premise, 4 dominios confidenciales locales, corte `2026-11-27`). | Ficha completada sin credenciales en Git; alcance aprobado. |
+| **T01** | T00 | `done` | PoC controlada de 7 días aceptada por el cliente en modo post-delivery read-only ([T01-acuerdo-piloto-y-tratamiento-datos-ley81.md](../phase0/T01-acuerdo-piloto-y-tratamiento-datos-ley81.md)). | Confirmación del responsable conservada fuera de Git. |
 | **T02** | — | `done` | Corpus sintético ES/EN/PT + caso redactado con edad `unknown` (`10_redacted_osint_suspicion_unknown_age.eml`) y expected outcomes `v1.0.0` ([manifest.json](../../tests/fixtures/mime/manifest.json), [test_phase0_corpus_outcomes.py](../../tests/unit/test_phase0_corpus_outcomes.py)). | Fixtures sin PII/secretos verificados y expected outcomes versionados pasando offline. |
-| **T03** | T00, T01 | `ready_for_g0_approval` | ADRs (`ADR-0001`–`ADR-0005`), matriz `S01–S14` y STRIDE fase 1 con límites post-delivery, solo lectura, sin IA y sin MX. | ADRs revisados junto con T00/T01 y autorización formal de G0. |
-| **G0** | T00–T03 | `pending_client_signoff` | **Gate 0:** Checklist consolidado de autorización ([G0-gate-checklist.md](../phase0/G0-gate-checklist.md)) antes de conectar cuentas reales. | Firma/confirmación escrita previa a **Fase 2** o **Fase 3**. |
+| **T03** | T00, T01 | `done` | ADRs (`ADR-0001`–`ADR-0006`), matriz `S01–S14` y STRIDE fase 1 con límites post-delivery, solo lectura, sin IA y sin MX. | ADRs revisados y aprobados en G0. |
+| **G0** | T00–T03 | `done` | **Gate 0 aprobado (2026-11-27):** Checklist cerrado ([G0-gate-checklist.md](../phase0/G0-gate-checklist.md)) para habilitar PoC 7d en VM Proxmox del cliente. | Firma/autorización confirmada antes de conectar cuentas reales. |
+
+## Fase 2 (`T20–T23`, `G2` — Microsoft 365 On-Premise en Proxmox)
+
+| ID | Dependencias | Estado | Descripción y alcance | Criterios de aceptación |
+| :--- | :--- | :--- | :--- | :--- |
+| **T20** | G0 | `kit_ready_pending_tenant_run` | Entra App + certificado X.509 + Exchange Online Application RBAC scoped (`Application Mail.Read`), sin `Mail.Read` global ([m365-entra-rbac-setup.md](../runbooks/m365-entra-rbac-setup.md), `scripts/m365/`). | `verify_m365_scope.py` confirma `200` en buzón piloto y `403` en buzón fuera de grupo. |
+| **T21** | T12, T20 | `done` | Conector read-only `GraphMailConnector` (`packages/connectors/graph/`), assertion JWT RS256 por certificado, delta `ImmutableId`, `/$value` streaming acotado, `429`/`410`/`401`/`403`/`5xx`, `ADR-0006` y tests mock offline. | Suite unitaria/seguridad mock e integración con `MessageJobWorker` pasan al 100%. |
+| **T22** | T20, T21 | `pending` | Endurecimiento Ubuntu Proxmox (UFW, WireGuard, permisos `0600` `.env`/`.key`, backup cifrado) y corredor de sincronización PoC con alerta inmediata Alto/Crítico + resumen diario sanitizado. | Health, alerta de prueba y backup/restore verificados en la VM Proxmox. |
+| **T23** | T22 | `pending` | Ejecución PoC 7 días sobre 5 buzones individuales (`Inbox`, ES/EN) con alertas inmediatas + resumen diario revisado por operador. | Cobertura, latencia p95, falsos positivos y alcance real documentados en reporte PoC. |
+| **G2** | T23 | `pending` | **Gate 2:** Evaluación post-PoC 7 días entre firma y operador (escalar a 50 buzones / ajustar / detener). Nunca habilitar escritura en MVP. | Decisión documentada tras cierre de PoC. |
 
 ## Referencia de fases posteriores fuera de alcance actual (no implementar sin gate)
-- **Fase 2 (`T20–T23`, `G2`):** Conector M365 (Entra app + certificado + Exchange Application RBAC scoped `Mail.Read`), delta sync, hardening Proxmox y piloto 14 días.
 - **Fase 3 (`T30–T34`, `G3`):** Validación política Google API / `gmail.readonly`, conector Workspace, plantilla VPS dedicada y pilotos.
 - **Fase 4 (`T40–T44`, `G4`):** API completa de incidentes/revisión/políticas, dashboard React mínimo (solo VPN), reportes, backups cifrados + restore drill, offboarding.
 - **Fase 5 (`T50–T52`):** Control plane central de salud y métricas minimizadas por mTLS (sin cuerpos ni identidades).

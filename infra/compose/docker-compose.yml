@@ -92,12 +92,12 @@ services:
       - ./rspamd/local.d:/etc/rspamd/local.d:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
-      - /var/lib/rspamd:rw,noexec,nosuid,nodev,size=128m
-      - /run/rspamd:rw,noexec,nosuid,nodev,size=16m
+      - /var/lib/rspamd:rw,noexec,nosuid,nodev,size=128m,uid=100,gid=101,mode=0750
+      - /run/rspamd:rw,noexec,nosuid,nodev,size=16m,uid=100,gid=101,mode=0750
     networks:
       - orion_internal
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:11333/ping | grep -q pong"]
+      test: ["CMD-SHELL", "rspamc -h 127.0.0.1:11333 < /dev/null >/dev/null"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -120,12 +120,15 @@ services:
     pids_limit: 128
     environment:
       CLAMAV_NO_FRESHCLAM: ${CLAMAV_NO_FRESHCLAM:-true}
+      CLAMAV_NO_FRESHCLAMD: ${CLAMAV_NO_FRESHCLAM:-true}
     volumes:
       - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
       - orion_clamav_db:/var/lib/clamav
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=128m
-      - /run/clamav:rw,noexec,nosuid,nodev,size=16m
+      - /run/clamav:rw,noexec,nosuid,nodev,size=16m,uid=100,gid=101,mode=0750
+      - /run/lock:rw,noexec,nosuid,nodev,size=4m,uid=100,gid=101,mode=0750
+      - /var/lock:rw,noexec,nosuid,nodev,size=4m,uid=100,gid=101,mode=0750
     networks:
       - orion_internal
     healthcheck:
@@ -133,7 +136,7 @@ services:
       interval: 20s
       timeout: 10s
       retries: 6
-      start_period: 60s
+      start_period: 180s
 
 volumes:
   orion_pg_data:

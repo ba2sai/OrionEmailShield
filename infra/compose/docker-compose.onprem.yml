@@ -18,6 +18,7 @@ services:
   clamav:
     environment:
       CLAMAV_NO_FRESHCLAM: ${CLAMAV_NO_FRESHCLAM:-false}
+      CLAMAV_NO_FRESHCLAMD: ${CLAMAV_NO_FRESHCLAM:-false}
     ports:
       - "127.0.0.1:${ORION_ONPREM_CLAMAV_PORT:-3310}:3310"
 

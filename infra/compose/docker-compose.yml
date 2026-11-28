@@ -132,7 +132,7 @@ services:
     networks:
       - orion_internal
     healthcheck:
-      test: ["CMD-SHELL", "clamdcheck.sh"]
+      test: ["CMD-SHELL", "clamdscan --ping 2 | grep -q PONG"]
       interval: 20s
       timeout: 10s
       retries: 6

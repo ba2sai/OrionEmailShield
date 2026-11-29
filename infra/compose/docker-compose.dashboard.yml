@@ -86,12 +86,13 @@ services:
       - no-new-privileges:true
     mem_limit: 128m
     cpus: 0.25
-    pids_limit: 128
+    pids_limit: 256
     depends_on:
       dashboard:
         condition: service_healthy
     environment:
       ORION_DASHBOARD_BIND_IP: ${ORION_DASHBOARD_BIND_IP:-127.0.0.1}
+      GOMAXPROCS: "2"
       XDG_DATA_HOME: /tmp/caddy-data
       XDG_CONFIG_HOME: /tmp/caddy-config
     volumes:

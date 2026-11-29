@@ -161,7 +161,7 @@ def test_parse_sync_and_lookup_local_threat_feeds(tmp_path: Path) -> None:
     assert parsed == {"badphish.example", "malware-drop.test"}
 
     def _mock_feed_transport(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "urlhaus.abuse.ch":
+        if request.url.host == "malware-filter.gitlab.io":
             return httpx.Response(200, text="127.0.0.1 payload-c2.example\n")
         return httpx.Response(200, text="phish-login.test\n")
 

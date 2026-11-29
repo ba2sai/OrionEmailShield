@@ -23,7 +23,7 @@ Se adopta una arquitectura híbrida de dos capas bajo `packages/analyzers/blackl
    - Caché TTL positiva/negativa en Redis/memoria (`dnsbl:<zona>:<dominio>`) y limitador de tasa por ventana deslizante (`S05`/`S12`).
 
 2. **Capa 2 — Feeds locales sincronizados + Denylist manual (Cero fuga DNS por correo):**
-   - Sincronización periódica cada 6 horas vía `scripts/m365/sync_threat_feeds.py` y temporizador `systemd` (`orion-threat-feeds-sync.timer`) desde fuentes allowlisted HTTPS verificadas con `validate_rdap_endpoint_url` (`urlhaus.abuse.ch`, `phishing.army`), `follow_redirects=False`, límite de 20 MB por feed y escritura atómica en `ORION_THREAT_FEEDS_DIR`.
+   - Sincronización periódica cada 6 horas vía `scripts/m365/sync_threat_feeds.py` y temporizador `systemd` (`orion-threat-feeds-sync.timer`) desde fuentes allowlisted HTTPS verificadas con `validate_rdap_endpoint_url` (`malware-filter.gitlab.io` para URLhaus —ya que `urlhaus.abuse.ch` retiró exportaciones sin API key devolviendo `410 Gone`— y `phishing.army`), `follow_redirects=False`, límite de 20 MB por feed y escritura atómica en `ORION_THREAT_FEEDS_DIR`.
    - Permite búsquedas `O(1)` locales (< 1 ms, cero consultas DNS salientes por correo) más dominios manuales en `ORION_LOCAL_DENYLIST_DOMAINS`.
    - Los dominios protegidos de la propia firma (`ORION_PROTECTED_DOMAINS`) se excluyen de coincidencias contra feeds públicos para evitar auto-bloqueos ante envenenamiento de feeds, respetando siempre la denylist manual explícita.
 

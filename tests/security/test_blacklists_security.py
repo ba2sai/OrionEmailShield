@@ -72,7 +72,7 @@ def test_confidential_protected_and_reserved_domains_never_hit_dnsbl(
 
 def test_sync_threat_feeds_blocks_ssrf_redirects_and_oversized_payloads(tmp_path: Path) -> None:
     with pytest.raises(SsrfBlockedError):
-        sync_threat_feeds(tmp_path, feeds=(("bad", "http://urlhaus.abuse.ch/list"),))
+        sync_threat_feeds(tmp_path, feeds=(("bad", "http://malware-filter.gitlab.io/list"),))
 
     with pytest.raises(SsrfBlockedError):
         sync_threat_feeds(tmp_path, feeds=(("bad", "https://evil.example/feed.txt"),))
@@ -80,9 +80,10 @@ def test_sync_threat_feeds_blocks_ssrf_redirects_and_oversized_payloads(tmp_path
     def _redirect_transport(_req: httpx.Request) -> httpx.Response:
         return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest"})
 
+    feed_url = "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains-online.txt"
     res_redir = sync_threat_feeds(
         tmp_path,
-        feeds=(("urlhaus", "https://urlhaus.abuse.ch/downloads/hostfile/"),),
+        feeds=(("urlhaus", feed_url),),
         transport=httpx.MockTransport(_redirect_transport),
     )
     assert res_redir["urlhaus"]["status"] == "error"
@@ -93,7 +94,7 @@ def test_sync_threat_feeds_blocks_ssrf_redirects_and_oversized_payloads(tmp_path
 
     res_huge = sync_threat_feeds(
         tmp_path,
-        feeds=(("urlhaus", "https://urlhaus.abuse.ch/downloads/hostfile/"),),
+        feeds=(("urlhaus", feed_url),),
         max_bytes=100,
         transport=httpx.MockTransport(_huge_transport),
     )
